@@ -36,7 +36,8 @@
     "AttributeValueFloorMixin",
     "ClassInstanceMultiMapGuardMixin",
     "EntityLookupGuardMixin",
-    "EntityTickListGuardMixin"
+    "EntityTickListGuardMixin",
+    "PersistentSectionRemovalGuardMixin"
   ],
   "client": [
     "AbstractGolemRendererFlipMixin"
