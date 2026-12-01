@@ -491,11 +491,48 @@ public final class RemovalGuard {
             return;
         }
         Golems_arsenal.LOGGER.info(
-                "[Sanctuary] removal {} target={} uuid={} reason={} health={} raw={} dead={}",
+                "[Sanctuary] removal {} target={} uuid={} reason={} health={} raw={} dead={} who={}",
                 action, golem.getName().getString(), golem.getUUID(), reason,
                 golem.getHealth(),
                 a_silly_cat.golems_arsenal.compat.artifact.DamageAdmission.rawHealth(golem),
-                golem.isDeadOrDying());
+                golem.isDeadOrDying(),
+                callerHint());
+    }
+
+    /**
+     * 2026-12-01（日志实证需要）：谁在调 {@code setRemoved/remove}。
+     *
+     * <p>第一版把 {@code net.minecraft./dev.xkmc./a_silly_cat.} 全过滤掉了，结果只剩 {@code ?}，
+     * 说明调用链完全在这些包里（要么是原版死亡动画，要么是我们自己的 Anchor/重建）。
+     * 现在改成：只丢掉 java/JDK/mixin/移除门自身的帧，保留原版、宿主和我们其余类，
+     * 打前 3 帧 —— {@code who=Anchor#recreate <- Entity#remove <- ...} 这种一眼就能读。</p>
+     */
+    private static String callerHint() {
+        try {
+            return WALKER.walk(frames -> {
+                java.util.List<String> picked = new java.util.ArrayList<>(3);
+                var it = frames.iterator();
+                while (it.hasNext() && picked.size() < 3) {
+                    var frame = it.next();
+                    String cls = frame.getClassName();
+                    if (cls.startsWith("java.")
+                            || cls.startsWith("jdk.")
+                            || cls.startsWith("sun.")
+                            || cls.startsWith("org.spongepowered.")
+                            || cls.startsWith("it.unimi.")
+                            || cls.startsWith("com.mojang.")
+                            || cls.startsWith("a_silly_cat.golems_arsenal.mixin.")
+                            || cls.endsWith(".RemovalGuard")) {
+                        continue;
+                    }
+                    String simple = cls.substring(cls.lastIndexOf('.') + 1);
+                    picked.add(simple + "#" + frame.getMethodName() + ":" + frame.getLineNumber());
+                }
+                return picked.isEmpty() ? "?" : String.join(" <- ", picked);
+            });
+        } catch (Throwable t) {
+            return "?";
+        }
     }
 
     public static String statusLine() {

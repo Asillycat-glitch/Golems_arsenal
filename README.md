@@ -48,6 +48,18 @@ gradlew build
 已知障碍、`run/mods` 需要放哪三个 jar、以及本仓库 mixin refmap 的手工维护规则，
 全部写在 [`docs/DEV-RUN.md`](docs/DEV-RUN.md)。
 
+## 防御层（Sanctuary）
+
+本仓库除了武器/升级，还带一套针对"清除类"模组的进程内防御（mod 层 mixin + Java agent + native）。
+
+**交接先读 [`docs/HANDOFF-2026-11-30-SANCTUARY.md`](docs/HANDOFF-2026-11-30-SANCTUARY.md)**，
+那里是唯一以代码与运行日志为准的口径：哪层真生效、哪层是死代码、为什么"门控看不见攻击"、
+以及旧文档的勘误与已删除清单。
+
+> 注意：**仓库源码落后于线上 jar**。实例里跑的 `golems_arsenal-c2c3-forceregister.jar` 含 20 多个
+> 本仓库 `src/` 里不存在的 mixin 与 `DataWriteGuard`/`ProtectedEntityPolicy` 等类。
+> 在源码回收（§1.1 / P0-1）完成前，不要从 `src/` 推断线上行为。
+
 ## 许可
 
 MIT，见 [`LICENSE`](LICENSE)。

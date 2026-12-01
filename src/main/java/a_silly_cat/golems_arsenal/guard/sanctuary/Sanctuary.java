@@ -85,6 +85,24 @@ public final class Sanctuary {
      * <p>属性守卫靠这张表认出“这个 AttributeInstance 属于哪只受保护傀儡”。只绑在受击时不够——
      * 攻击方可能第一次攻击就不走 {@code hurt}，直接挂修饰符。</p>
      */
+    /**
+     * 2026-12-01：tick 预算驱动的补转换。
+     *
+     * <p>为什么放在 tick 里而不是"一次性/后台线程"：见 {@link AgentBootstrap} 的注释——
+     * 一次性 retransform 会连抢转换锁，遇到类加载/资源重载会 parking 在线程池上（实测卡死）。
+     * 这里每 tick 最多 2 个类，且服务器平均 tick 超过预算就跳过。</p>
+     */
+    @SubscribeEvent
+    public static void onServerTickForRetransform(net.minecraftforge.event.TickEvent.ServerTickEvent event) {
+        if (event.phase != net.minecraftforge.event.TickEvent.Phase.END) {
+            return;
+        }
+        try {
+            AgentBootstrap.drainDeferredRetransform(event.getServer());
+        } catch (Throwable ignored) {
+        }
+    }
+
     @SubscribeEvent
     public static void onJoinLevel(net.minecraftforge.event.entity.EntityJoinLevelEvent event) {
         if (!(event.getEntity() instanceof AbstractGolemEntity<?, ?> golem) || !protectedGolem(golem)) {
@@ -95,6 +113,25 @@ public final class Sanctuary {
                     net.minecraft.world.entity.ai.attributes.Attributes.MAX_HEALTH), golem);
             // D3 封条：登记这只傀儡的血量 DataItem，DataItem#setValue 的字段门才认得出它。
             a_silly_cat.golems_arsenal.compat.artifact.DamageAdmission.sealHealthItem(golem);
+            // R1：剥掉身上"非本模组命名空间的 UUID 键"（出生/遭遇/抹除标记都在这类键里）。
+            NbtScrub.scrub(golem);
+            // 直写门（2026-12-01）：把这只傀儡的血格 DataItem 登记给 agent，
+            // 门只对"登记过的实例"生效，别的实体/别的 mod 一律放行。
+            AgentBridge.protectDataItem(
+                    a_silly_cat.golems_arsenal.compat.artifact.DamageAdmission.healthItemOf(golem));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 2026-12-01：离开世界时注销直写门登记（best-effort；集合本身是弱引用）。 */
+    @SubscribeEvent
+    public static void onLeaveLevel(net.minecraftforge.event.entity.EntityLeaveLevelEvent event) {
+        if (!(event.getEntity() instanceof AbstractGolemEntity<?, ?> golem)) {
+            return;
+        }
+        try {
+            AgentBridge.forgetDataItem(
+                    a_silly_cat.golems_arsenal.compat.artifact.DamageAdmission.healthItemOf(golem));
         } catch (Throwable ignored) {
         }
     }
@@ -430,7 +467,10 @@ public final class Sanctuary {
                 + " denied=" + DENIED
                 + " allowed=" + ALLOWED
                 + " agent=" + (AgentBootstrap.isInstalled() ? "attached" : "off")
-                + " " + SanctuaryScopes.status();
+                + " " + SanctuaryScopes.status()
+                + " " + FlagGuard.statusLine()
+                + " " + MotionGuard.statusLine()
+                + " " + SavedDataGuard.statusLine();
     }
 
     public static void clearCounters() {

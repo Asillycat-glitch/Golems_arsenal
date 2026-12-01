@@ -67,23 +67,14 @@ public final class Scrubber implements Runnable {
      * 全量扫描所有 mod 类会把 Create/SophisticatedCore 这类正常模组的父类也初始化，
      * 造成 server tick 20 秒级卡顿，而且它们本来就不是墓碑来源。
      */
-    private static final String[] SCRUB_SCOPE = {
-            "com.luoee.arcanevortex.",
-            "com.csdy.jzyy.",
-            "com.csdy.tcondiadema.",
-            "com.mizi.miztinker.",
-            "com.momosensei.momotinker.",
-            "com.wzz.witherzilla.",
-            "plz.lizi.supersteve.",
-            "net.diexv.",
-            "flashfur.omnimobs.",
-            "dev.othinus.toaru."
-    };
 
     private final Instrumentation inst;
     private final long periodMillis;
     private final AtomicLong removed = new AtomicLong();
     private final AtomicLong sweeps = new AtomicLong();
+    /** 2026-11-22：全量扫描换成增量预算 —— 每轮最多处理这么多"新类"，其余下一轮继续。 */
+    private static final int MAX_NEW_CLASSES_PER_SWEEP = 300;
+    private final java.util.Set<Class<?>> seenClasses = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private volatile boolean running = true;
     private volatile Set<UUID> protectedIds = Set.of();
     private volatile boolean verbose = true;
@@ -150,6 +141,8 @@ public final class Scrubber implements Runnable {
         }
         sweeps.incrementAndGet();
         int total = 0;
+        int budget = MAX_NEW_CLASSES_PER_SWEEP;
+        java.util.Set<String> modifiedClasses = SanctuaryTransformer.modifiedClassNames();
         for (Class<?> cls : inst.getAllLoadedClasses()) {
             if (cls == null || cls.getClassLoader() == null) {
                 continue;
@@ -165,8 +158,26 @@ public final class Scrubber implements Runnable {
             if (isClientClass(cls)) {
                 continue;
             }
-            if (!isInScope(name)) {
+            /*
+             * 2026-11-23：目标集收窄到"技术条件选出来的类"。
+             * 全量 getDeclaredFields() 会触发第三方类的静态初始化 —— 实测撞到
+             * com.simibubi.create.content.trains.schedule.Schedule.<clinit>，
+             * 连带 EventBus transformer 刷 ClassNotFoundException。
+             *
+             * 现在的判据仍与 mod 名无关：
+             *   a) 被我们的 transformer 改过字节的类（SanctuaryTransformer.MODIFIED_CLASSES）
+             *   b) 引用过危险原语的类（GuardRuntime.TARGETS，由扫 jar 的常量池得出）
+             */
+            String internal = name.replace('.', '/');
+            if (!modifiedClasses.contains(internal) && !GuardRuntime.isTarget(internal)) {
                 continue;
+            }
+            if (!seenClasses.contains(cls)) {
+                if (budget <= 0) {
+                    continue;
+                }
+                budget--;
+                seenClasses.add(cls);
             }
             try {
                 total += scrubClass(cls, ids);
@@ -193,12 +204,10 @@ public final class Scrubber implements Runnable {
     }
 
     private static boolean isInScope(String dotted) {
-        for (String prefix : SCRUB_SCOPE) {
-            if (dotted.startsWith(prefix)) {
-                return true;
-            }
-        }
-        return false;
+        // 2026-11-22 去针对化：不再按包名圈定范围。
+        // 真正的判据在 scrubClass()：这个类有静态 Map/Collection 字段才处理，
+        // 并带 noFields 缓存；性能靠 sweep() 里的增量预算控制。
+        return true;
     }
 
     /**

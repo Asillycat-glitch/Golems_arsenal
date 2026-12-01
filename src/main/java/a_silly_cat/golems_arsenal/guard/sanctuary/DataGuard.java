@@ -37,6 +37,10 @@ public final class DataGuard {
     private static final Map<UUID, Long> LAST_RESTORE_LOG = new HashMap<>();
 
     private static long ticks;
+    /** R8：同一 tick 内被写到账本以下的傀儡数；超过 {@link #BULK_THRESHOLD} 判为批量抹除。 */
+    private static long tamperedThisTick;
+    private static long bulkEvents;
+    private static final int BULK_THRESHOLD = 5;
     private static long healthRestored;
     private static long guardedRestored;
     private static long posRestored;
@@ -63,10 +67,24 @@ public final class DataGuard {
             return;
         }
         ticks++;
+        tamperedThisTick = 0;
         for (AbstractGolemEntity<?, ?> golem : Anchor.liveSnapshot()) {
             try {
                 converge(golem);
             } catch (Throwable ignored) {
+            }
+        }
+        // R8：同一 tick 内"多只受保护傀儡同时被打到 0"= 批量抹除，触发一次全量快照 + 标记篡改。
+        if (tamperedThisTick >= BULK_THRESHOLD) {
+            bulkEvents++;
+            Golems_arsenal.LOGGER.warn("[Sanctuary] BULK-TAMPER count={} tick={} total={}",
+                    tamperedThisTick, ticks, bulkEvents);
+            for (AbstractGolemEntity<?, ?> golem : Anchor.liveSnapshot()) {
+                try {
+                    HealthLedger.noteTamper(golem);
+                    Anchor.snapshotNow(golem, "bulk_tamper");
+                } catch (Throwable ignored) {
+                }
             }
         }
     }
@@ -115,6 +133,7 @@ public final class DataGuard {
         if (Float.isFinite(expected) && expected > 1.0F) {
             float raw = DamageAdmission.rawHealth(golem);
             if (!Float.isFinite(raw) || raw < expected - 0.5F) {
+                tamperedThisTick++;
                 boolean ok = DamageAdmission.writeRawHealth(golem, expected);
                 if (ok) {
                     healthRestored++;

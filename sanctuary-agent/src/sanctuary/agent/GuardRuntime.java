@@ -32,6 +32,64 @@ public final class GuardRuntime {
     /** 版本号：用来确认打补丁的类链接到的到底是不是这一份 GuardRuntime。 */
     private static final int VERSION = 2;
 
+    /**
+     * 2026-11-27：自保恢复的"武装开关"。
+     *
+     * <p>实测：AV 在启动阶段会调 {@code HiddenClassDefeater.retrofitLoadedClasses}
+     * 对所有已加载类做 retransform；如果我们在那一刻把钉住的字节还回去，
+     * 它的 native retrofit 会一直重试 —— render 线程卡在
+     * {@code NativeAgentBridge.nativeRetransformClasses} 里 100% CPU 出不来。</p>
+     *
+     * <p>所以：加载期只登记（pin），不还原；等 mod 侧 ServerStarted 调
+     * {@link #armSelfPin()} 之后才开始还原。</p>
+     */
+    private static volatile boolean selfPinArmed;
+
+    public static void armSelfPin() {
+        if (!selfPinArmed) {
+            selfPinArmed = true;
+            logNow("[SanctuaryAgent] SELF-PIN ARMED");
+        }
+    }
+
+    public static boolean selfPinArmed() {
+        return selfPinArmed;
+    }
+
+    /**
+     * 2026-11-27：给 mod 侧 diag 用。
+     *
+     * <p>原来 mod 用 {@code Class.forName("sanctuary.agent.Quarantine")} 读状态，
+     * 而 Quarantine 在 bootstrap 层 —— 两边可能拿到不同的类/不同的静态表（实测 diag 的
+     * tagged=0 与日志里的 QUARANTINE 矛盾）。统一从 GuardRuntime 转发，保证同一份。</p>
+     */
+    public static String quarantineStatus() {
+        try {
+            return Quarantine.statusLine();
+        } catch (Throwable t) {
+            return "[SanctuaryAgent] quarantine=error " + t;
+        }
+    }
+
+    /**
+     * 2026-11-27：mod 的类加载器。
+     *
+     * <p>agent 线程的 context classloader 是系统类加载器，看不到 mod 的
+     * {@code NativeProbe} —— 这就是 {@code SELF-REPAIR-NATIVE-FAILED rc=-1} 的原因
+     * （反射 Class.forName 失败，native redefine 从未执行）。</p>
+     */
+    private static volatile ClassLoader modLoader;
+
+    public static void setModLoader(ClassLoader loader) {
+        if (loader != null) {
+            modLoader = loader;
+        }
+    }
+
+    public static ClassLoader modLoader() {
+        return modLoader;
+    }
+
     static {
         System.out.println("[SanctuaryAgent] GuardRuntime v" + VERSION + " initialized");
     }
@@ -44,16 +102,72 @@ public final class GuardRuntime {
         System.out.println(message);
         if (logOut != null) {
             logOut.println(message);
+            flushIfDue();
+        }
+    }
+
+    /**
+     * 缓冲日志必须定期刷盘（2026-11-26 第二次修正）。
+     *
+     * <p>上一次为了性能把 autoflush 关掉、加了 64 KB 缓冲；结果守护线程很少写日志时，
+     * 文件可以十几分钟不更新——排查时看起来像"agent 没启动"。这里按行数刷：</p>
+     * <ul>
+     *   <li>每 32 行刷一次（正常量级下每秒至多一次 IO）；</li>
+     *   <li>关键行（{@code SELF-} / {@code QUARANTINE} / {@code DENIED}）立即刷，
+     *       这些是排查自保是否生效的唯一证据。</li>
+     * </ul>
+     */
+    private static void flushIfDue() {
+        try {
+            if (++logLines % 32 == 0) {
+                logOut.flush();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static int logLines;
+
+    /** 关键事件立刻落盘。 */
+    public static void logNow(String message) {
+        System.out.println(message);
+        if (logOut != null) {
+            try {
+                logOut.println(message);
+                logOut.flush();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    /**
+     * 只在 verbose 时输出（2026-11-26）。
+     *
+     * <p>逐类的 {@code patched ...} 一行一条，十万个类就是十万次 {@code System.out.println}
+     * 加十万次刷盘——JEI 注册配方时会加载大量类，那条路径上直接把加载拖成四分钟。
+     * 这类诊断信息默认关掉，需要排查时用 {@code -Dverbose=true} 打开。</p>
+     */
+    public static void logVerbose(String message) {
+        if (!verbose) {
+            return;
+        }
+        System.out.println(message);
+        if (logOut != null) {
+            logOut.println(message);
         }
     }
 
     public static void init(Properties props) {
         protectOwned = !"false".equalsIgnoreCase(props.getProperty("protect_owned_golems", "true"));
         globalBan = "true".equalsIgnoreCase(props.getProperty("global_ban", "false"));
-        verbose = !"false".equalsIgnoreCase(props.getProperty("verbose", "true"));
+        // 2026-11-26: 默认关闭 verbose。逐类的 "patched ..." 日志在 JEI 注册配方那种批量加载场景下
+        // 会产生十万行 + 十万次刷盘，直接把加载拖成四分钟。排查时用 -Dverbose=true 打开。
+        verbose = "true".equalsIgnoreCase(props.getProperty("verbose", "false"));
         String agentLog = props.getProperty("agent_log", "sanctuary-agent.log");
         try {
-            logOut = new PrintWriter(new FileWriter(Paths.get(agentLog).toAbsolutePath().toFile(), true), true);
+            // 2026-11-26: 加缓冲。原来 autoflush=true 每条都刷盘，十万条日志全是同步 IO。
+            logOut = new PrintWriter(new java.io.BufferedWriter(
+                    new FileWriter(Paths.get(agentLog).toAbsolutePath().toFile(), true), 65536), false);
         } catch (IOException e) {
             System.out.println("[SanctuaryAgent] cannot open agent log: " + e);
         }
@@ -179,6 +293,7 @@ public final class GuardRuntime {
     public static void forget(java.util.UUID id) {
         if (id != null) {
             PROTECTED.remove(id);
+            SEALED_HEALTH.remove(id);
         }
     }
 
@@ -206,8 +321,141 @@ public final class GuardRuntime {
                 + " fakeDead=" + FAKE_DEAD.size());
     }
 
-    public static java.util.Set<java.util.UUID> protectedIds() {
-        return PROTECTED;
+    // ------------------------------------------------------------------ JDK 反射门 (2026-11-28)
+    //
+    // AV 的删除链（Content/Item/EntityRemover）用两条反射路径，mixin 完全看不见：
+    //   FindSetterMethod  : getDeclaredMethods 找 "health"/"sethealth"，setAccessible 后 Method.invoke
+    //   SetAllBooleanField: getDeclaredFields + Field.setBoolean 改 removed/dead/isAddedToWorld
+    // 所以在 java.lang.reflect.Method#invoke / Field#set* 入口直接拦：目标实体在 PROTECTED 里就抛。
+    private static final ThreadLocal<Boolean> REFLECT_GUARD = ThreadLocal.withInitial(() -> false);
+    private static final java.util.concurrent.atomic.AtomicLong REFLECT_DENIED =
+            new java.util.concurrent.atomic.AtomicLong();
+    private static final java.util.concurrent.atomic.AtomicLong FIELD_DENIED =
+            new java.util.concurrent.atomic.AtomicLong();
+
+    private static final java.util.Set<String> GUARD_FIELDS = new java.util.HashSet<>(java.util.Arrays.asList(
+            "f_146795_", "removalReason",
+            "f_146801_", "isAddedToWorld",
+            "f_20890_", "dead",
+            "f_20919_", "deathTime",
+            "f_19794_", "noPhysics",
+            "f_19828_", "boundingBox",
+            "f_146793_", "uuid"));
+
+    public static long reflectDenied() {
+        return REFLECT_DENIED.get();
+    }
+
+    public static long fieldDenied() {
+        return FIELD_DENIED.get();
+    }
+
+    /** Method#invoke 入口：命中受保护实体 + 危险方法名 → 抛 {@link IllegalAccessException}。 */
+    public static void reflectInvokeCheck(java.lang.reflect.Method method, Object target, Object[] args)
+            throws java.lang.reflect.InvocationTargetException, IllegalAccessException {
+        if (method == null || target == null) {
+            return;
+        }
+        if (Boolean.TRUE.equals(REFLECT_GUARD.get())) {
+            return;
+        }
+        String name = method.getName().toLowerCase(java.util.Locale.ROOT);
+        boolean danger = name.contains("health") || name.contains("death") || name.contains("kill")
+                || name.contains("remove") || name.contains("discard") || name.equals("die")
+                || name.contains("setuuid") || name.contains("setpos");
+        if (!danger) {
+            return;
+        }
+        if (internalCaller()) {
+            return;
+        }
+        REFLECT_GUARD.set(true);
+        try {
+            java.util.UUID id = uuidOfGate(target);
+            if (id != null && PROTECTED.contains(id)) {
+                REFLECT_DENIED.incrementAndGet();
+                log("[SanctuaryAgent] REFLECT-DENIED " + method.getDeclaringClass().getSimpleName()
+                        + "#" + method.getName() + " uuid=" + id);
+                throw new IllegalAccessException("[Sanctuary] reflective write blocked: " + method.getName());
+            }
+        } finally {
+            REFLECT_GUARD.set(false);
+        }
+    }
+
+    /** Field#set* 入口：命中受保护实体 + 守卫字段 → 抛 {@link IllegalAccessException}。 */
+    public static void checkFieldWrite(java.lang.reflect.Field field, Object target)
+            throws IllegalAccessException {
+        if (field == null || target == null) {
+            return;
+        }
+        if (Boolean.TRUE.equals(REFLECT_GUARD.get())) {
+            return;
+        }
+        if (!GUARD_FIELDS.contains(field.getName())) {
+            return;
+        }
+        // 2026-11-28：门不能拦自己。RemovalGuard.clearField / Anchor 也用反射写这些字段，
+        // 拦掉会出现 "removed_reindexed 912 次但 removalReason 永远是 KILLED" 的死循环。
+        if (internalCaller()) {
+            return;
+        }
+        REFLECT_GUARD.set(true);
+        try {
+            java.util.UUID id = uuidOfGate(target);
+            if (id != null && PROTECTED.contains(id)) {
+                FIELD_DENIED.incrementAndGet();
+                log("[SanctuaryAgent] FIELD-DENIED " + field.getDeclaringClass().getSimpleName()
+                        + "#" + field.getName() + " uuid=" + id);
+                throw new IllegalAccessException("[Sanctuary] reflective field write blocked: " + field.getName());
+            }
+        } finally {
+            REFLECT_GUARD.set(false);
+        }
+    }
+
+    /** 调用方是不是我们自己的 mod（包名判断，不看类名白名单）。 */
+    private static boolean internalCaller() {
+        try {
+            return java.lang.StackWalker.getInstance().walk(frames -> frames
+                    .skip(2)
+                    .limit(8)
+                    .anyMatch(frame -> frame.getClassName().startsWith("a_silly_cat.golems_arsenal")));
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static java.util.UUID uuidOfGate(Object target) {
+        Class<?> type = target.getClass();
+        // 正式环境里 Entity.getUUID 被重命名为 SRG m_20149_，先按两个名字试方法。
+        for (String name : new String[]{"getUUID", "m_20149_"}) {
+            try {
+                Object value = type.getMethod(name).invoke(target);
+                if (value instanceof java.util.UUID uuid) {
+                    return uuid;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        // 方法都拿不到就直读字段（Field.get 不在门的范围内，不会递归）。
+        for (Class<?> k = type; k != null && k != Object.class; k = k.getSuperclass()) {
+            for (String fieldName : new String[]{"uuid", "f_146793_"}) {
+                try {
+                    java.lang.reflect.Field field = k.getDeclaredField(fieldName);
+                    field.setAccessible(true);
+                    Object value = field.get(target);
+                    if (value instanceof java.util.UUID uuid) {
+                        return uuid;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        return null;
+    }
+
+    public static java.util.Set<java.util.UUID> protectedIds() {        return PROTECTED;
     }
 
     // ------------------------------------------------------------------ 跨加载器入口
@@ -422,6 +670,25 @@ public final class GuardRuntime {
                 || dotted.startsWith("javax.") || dotted.startsWith("jdk.") || dotted.startsWith("sun.")
                 || dotted.startsWith("com.sun.") || dotted.startsWith("org.spongepowered.")
                 || dotted.startsWith("org.objectweb.asm.") || dotted.startsWith("dev.xkmc.modulargolems.");
+    }
+
+    /**
+     * 2026-11-26 自保：这些类持有的是<b>我们的判定状态</b>（受保护 UUID、密封血量、门开关）。
+     *
+     * <p>只认自己的包前缀，不认任何对手 —— 判据是"这是不是防御自己的状态"，
+     * 而不是"谁在写"。所以换一个 mod 来写、换一种反射写法来写，处理完全一样。</p>
+     *
+     * <p>为什么必须单独判：{@code denyReflect} 原来的第一句是
+     * {@code target == null → 放行}，而<b>静态字段的 target 恰好就是 null</b>，
+     * 于是"反射把 PROTECTED 换成空表"这条最短路径一直是开着的。</p>
+     */
+    private static boolean isOwnState(Class<?> type) {
+        if (type == null) {
+            return false;
+        }
+        String name = type.getName();
+        return name.startsWith("sanctuary.")
+                || name.startsWith("a_silly_cat.golems_arsenal.guard.");
     }
 
     // ---- 身份轮换（"假死"装甲） ----
@@ -708,6 +975,15 @@ public final class GuardRuntime {
     private static long fieldDenied;
     private static boolean blockForeignDataItem = true;
 
+    /**
+     * 直写门的开关（2026-12-01）：{@code -Dsanctuary.dataitem=false}。
+     *
+     * <p>门本身按"实例身份"作用域：只有 mod 侧登记过的（受保护傀儡的血格）才会被拒，
+     * 其它实体/其它 mod 的 DataItem 写入路径与未装 agent 完全一致。</p>
+     */
+    private static final boolean DATAITEM_GATE =
+            !"false".equalsIgnoreCase(System.getProperty("sanctuary.dataitem", "true"));
+
     public static long fieldDeniedCount() {
         return fieldDenied;
     }
@@ -810,6 +1086,8 @@ public final class GuardRuntime {
             log("[SanctuaryAgent] CALLER-DENIED " + caller + "#" + callerMethod
                     + " -> " + site + " uuid=" + invoke(target, "getUUID"));
         }
+        // 行为标签：这次越权是"谁"做的，就给那一帧打标签；下一次它连方法体都不会跑。
+        Quarantine.strike("call:" + site);
         return false;
     }
 
@@ -861,6 +1139,32 @@ public final class GuardRuntime {
             return;
         }
         invokeVoid(target, site, new Class<?>[]{reasonClass(reason)}, new Object[]{reason});
+    }
+
+    /**
+     * {@code Entity.discard()} 的调用点门（pigzilla 这类 MCreator boss 的主杀法）。
+     *
+     * <p>discard → {@code remove(DISCARDED)} → {@code setRemoved}，后两步都在原版类内部完成，
+     * agent 的 mod 类调用点门只看得见最外层的 {@code discard()}。这里把它一起拦。</p>
+     */
+    public static void callDiscard(Object target, String caller, String callerMethod, String site) {
+        if (!allowCall(target, caller, callerMethod, site)) {
+            return;
+        }
+        invokeNoArg(target, site, "m_146870_", "discard");
+    }
+
+    private static void invokeNoArg(Object target, String site, String srg, String mojmap) {
+        for (String name : new String[]{srg, mojmap}) {
+            try {
+                java.lang.reflect.Method m = target.getClass().getMethod(name);
+                m.setAccessible(true);
+                m.invoke(target);
+                return;
+            } catch (Throwable ignored) {
+            }
+        }
+        fail(site, new IllegalStateException("no " + srg + "/" + mojmap + " on " + target.getClass().getName()));
     }
 
     public static void callKill(Object target, String caller, String callerMethod, String site) {
@@ -963,12 +1267,19 @@ public final class GuardRuntime {
                 return false;
             }
             if (site.endsWith(".f_135391_")) {
-                if (!blockForeignDataItem) {
+                // 2026-12-01：从"任何 DataItem 都不许写"收窄成"只拦登记过的血格"。
+                // 登记由 mod 侧在受保护傀儡进世界时推进来（protectDataItem），
+                // 别的实体/别的 mod 的 DataItem 永远不在集合里 → 行为与未装 agent 一致。
+                if (!blockForeignDataItem || !DATAITEM_GATE) {
+                    return false;
+                }
+                if (!isProtectedDataItem(target)) {
                     return false;
                 }
                 fieldDenied++;
-                if (verbose) {
-                    log("[SanctuaryAgent] FIELD-DENIED " + site + " class=" + target.getClass().getName());
+                if (verbose && fieldDenied <= 80) {
+                    log("[SanctuaryAgent] DATAITEM-DENIED " + site
+                            + " class=" + target.getClass().getName());
                 }
                 return true;
             }
@@ -979,15 +1290,36 @@ public final class GuardRuntime {
             if (verbose) {
                 log("[SanctuaryAgent] FIELD-DENIED " + site + " uuid=" + invoke(target, "getUUID"));
             }
+            Quarantine.strike("field:" + site);
             return true;
         } catch (Throwable ignored) {
             return false;
         }
     }
 
+    /**
+     * 受保护判定。
+     *
+     * <p><b>2026-11-22 致命 bug</b>：这里原来是 {@code invoke(target, "getUUID")}，
+     * 而运行时（SRG）方法名是 {@code m_20148_}，没有 {@code getUUID} → 反射抛
+     * NoSuchMethodException → 恒返回 null → <b>所有字段门/Unsafe 门/call 门全部放行</b>。
+     * 日志里 {@code HEALTH-WRITE-DENIED uuid=null}、{@code FIELD-DENIED 0} 就是这么来的。</p>
+     *
+     * <p>现在改成先读 UUID 字段（{@code f_19820_}），再退回方法调用（开发环境）。</p>
+     */
     private static boolean isProtected(Object target) {
+        if (target == null) {
+            return false;
+        }
+        java.util.UUID uuid = uuidOf(target);
+        if (uuid != null) {
+            return PROTECTED.contains(uuid);
+        }
         Object id = invoke(target, "getUUID");
-        return id instanceof java.util.UUID uuid && PROTECTED.contains(uuid);
+        if (id == null) {
+            id = invoke(target, "m_20148_");
+        }
+        return id instanceof java.util.UUID u && PROTECTED.contains(u);
     }
 
     private static java.lang.reflect.Field field(String site, Class<?> start) throws Exception {
@@ -1131,6 +1463,171 @@ public final class GuardRuntime {
     // No mod names here.  Deny only when the target/key is a protected entity (or an
     // index container that still holds one) and we are not in a rebuild scope.
 
+    // ------------------------------------------------------------------ 读侧 UUID 掩码（2026-11-29）
+    //
+    // 目的：让"记录 UUID"这件事对其他 mod 失效 —— 击杀名单 / 墓碑 / 去重表 / 缓存，
+    // 记下来的都是一个会话内稳定、但和解不上的诱饵。他们拿诱饵去 level.getEntity(uuid)
+    // 或按 UUID 查表都查不到，后续补刀直接打空（"打不成"）。
+    //
+    // 边界（很重要）：
+    //   * 只对**受保护傀儡**生效；玩家 / 其他生物一律返回真值（否则 l2lib 的 TARGET_MAP
+    //     这类按 player UUID 建表的路径会被打坏）。
+    //   * 宿主 jar 里的调用不掩码（收回 / 存档 / 升级数据需要真 UUID），由 transformer
+    //     在改写调用点时按 code source 判断，不看包名。
+    //   * 我们自己的类不经过改写；作用域内（trusted）读到真值。
+    //   * 诱饵 = 真值 XOR 会话随机盐。XOR 可逆，所以将来若需要把诱饵换回真身，
+    //     再 XOR 一次即可，不需要维护反查表。
+
+    private static final java.security.SecureRandom UUID_RNG = new java.security.SecureRandom();
+    private static final long UUID_SALT_HI = UUID_RNG.nextLong();
+    private static final long UUID_SALT_LO = UUID_RNG.nextLong();
+    private static final java.util.concurrent.atomic.AtomicLong UUID_MASKS =
+            new java.util.concurrent.atomic.AtomicLong();
+
+    /** 会话内稳定的诱饵 UUID（同一个真值永远得到同一个诱饵）。 */
+    private static java.util.UUID decoyUuid(java.util.UUID real) {
+        return new java.util.UUID(real.getMostSignificantBits() ^ UUID_SALT_HI,
+                real.getLeastSignificantBits() ^ UUID_SALT_LO);
+    }
+
+    /** 反向：诱饵 → 真值（XOR 对称，同一个函数）。 */
+    public static java.util.UUID unmaskUuid(java.util.UUID masked) {
+        return masked == null ? null : decoyUuid(masked);
+    }
+
+    public static long uuidMaskCount() {
+        return UUID_MASKS.get();
+    }
+
+    /**
+     * {@code Entity#getUUID()} 在 mod 调用点的替身。
+     *
+     * @param entity 接收者（可能为 null）
+     * @param site   transformer 静态写入的 "类.方法" 常量，零成本
+     */
+    public static java.util.UUID readUuid(Object entity, String site) {
+        try {
+            Object raw = call(entity, new String[]{"m_20148_", "getUUID"});
+            if (!(raw instanceof java.util.UUID real)) {
+                return null;
+            }
+            // 只有受保护傀儡才需要掩码；其余实体（玩家等）保持真值。
+            if (!isProtectedEntity(entity) && !isSealed(entity)) {
+                return real;
+            }
+            if (trusted()) {
+                return real;
+            }
+            UUID_MASKS.incrementAndGet();
+            if (verbose && UUID_MASKS.get() <= 20) {
+                log("[SanctuaryAgent] UUID-MASK site=" + site + " (decoy served)");
+            }
+            return decoyUuid(real);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    // ---- JVMTI gate (2026-11-30) ----
+    // Called from the DLL's swapped jvmtiEnv entries. Only our own trusted scope (the
+    // agent's own retransforms) is allowed; everything else gets JVMTI_ERROR_NOT_AVAILABLE.
+    private static final java.util.concurrent.atomic.AtomicLong JVMTI_DENIED =
+            new java.util.concurrent.atomic.AtomicLong();
+
+    public static long jvmtiDenied() {
+        return JVMTI_DENIED.get();
+    }
+
+    public static boolean nativeJvmtiAllowed(String op) {
+        // 2026-12-01：表门现在真的会拒绝第三方 retransform（以前 g_vm 恒 NULL，根本没装）。
+        // 为了能单独二分，给它一个"只放行、不卸载"的开关：
+        //   -Dsanctuary.jvmtitable=false  → 表仍被替换，但一律放行（等价于旧行为）
+        //   -Dsanctuary.jnitable=false    → 整个 DLL 不安装（连 JNI 字段门一起关）
+        if ("false".equalsIgnoreCase(System.getProperty("sanctuary.jvmtitable", "true"))) {
+            return true;
+        }
+        try {
+            if (trusted()) {
+                return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        long n = JVMTI_DENIED.incrementAndGet();
+        String site = jvmtiSite();
+        JVMTI_SITES.merge(op + "@" + site, 1, Integer::sum);
+        if (JVMTI_LOGGED.add(site) && JVMTI_LOGGED.size() <= 12) {
+            log("[SanctuaryAgent] JVMTI-DENIED " + op + " from " + site + " n=" + n);
+        }
+        return false;
+    }
+
+    // ---- JVMTI 拒绝的调用方（2026-12-01：回答"是谁在被拒"） ----
+    private static final java.util.Map<String, Integer> JVMTI_SITES =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.Set<String> JVMTI_LOGGED =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    private static String jvmtiSite() {
+        try {
+            return java.lang.StackWalker.getInstance().walk(frames -> frames
+                    .filter(f -> !f.getClassName().startsWith("java.")
+                            && !f.getClassName().startsWith("jdk.")
+                            && !f.getClassName().startsWith("sun.")
+                            && !f.getClassName().startsWith("sanctuary.agent.GuardRuntime"))
+                    .findFirst()
+                    .map(f -> f.getClassName() + "#" + f.getMethodName())
+                    .orElse("?"));
+        } catch (Throwable t) {
+            return "?";
+        }
+    }
+
+    /** 被拒的 op@调用方，按次数排序（diag 用）。 */
+    public static String jvmtiSites() {
+        if (JVMTI_SITES.isEmpty()) {
+            return "none";
+        }
+        return JVMTI_SITES.entrySet().stream()
+                .sorted((a, b) -> Integer.compare(b.getValue(), a.getValue()))
+                .limit(4)
+                .map(e -> e.getKey() + "x" + e.getValue())
+                .reduce((a, b) -> a + " " + b)
+                .orElse("none");
+    }
+
+    // ---- native 诊断快照（2026-12-01）----
+    //
+    // NativeLoader（在 agent jar 里，mod 的 classloader 看不到）把 DLL 自报的状态推进这里；
+    // GuardRuntime 在 bootstrap 层，mod 侧 AgentBridge 用反射就能读到。
+    // 这样 /ga guard diag 才可能显示 "native gate=… blocked=…"，而不是 n/a。
+    private static volatile String NATIVE_DIAG = "native=off";
+
+    /** NativeLoader 安装后注册：每次读 diag 都现场问一次 DLL，避免显示安装时的旧快照。 */
+    private static volatile java.util.function.Supplier<String> NATIVE_DIAG_SUPPLIER;
+
+    public static void setNativeDiag(String value) {
+        if (value != null && !value.isEmpty()) {
+            NATIVE_DIAG = value;
+        }
+    }
+
+    public static void setNativeDiagSupplier(java.util.function.Supplier<String> supplier) {
+        NATIVE_DIAG_SUPPLIER = supplier;
+    }
+
+    public static String nativeDiag() {
+        java.util.function.Supplier<String> supplier = NATIVE_DIAG_SUPPLIER;
+        if (supplier != null) {
+            try {
+                String fresh = supplier.get();
+                if (fresh != null && !fresh.isEmpty()) {
+                    NATIVE_DIAG = fresh;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return NATIVE_DIAG;
+    }
     public static void reflectSet(java.lang.reflect.Field field, Object target, Object value) {
         if (denyReflect(field, target, value)) {
             return;
@@ -1229,6 +1726,7 @@ public final class GuardRuntime {
                     log("[SanctuaryAgent] UNSAFE-DENIED " + site + " target="
                             + target.getClass().getName() + " uuid=" + invoke(target, "getUUID"));
                 }
+                Quarantine.strike("unsafe:" + site);
                 return true;
             }
         } catch (Throwable ignored) {
@@ -1242,8 +1740,588 @@ public final class GuardRuntime {
         }
     }
 
+    // ------------------------------------------------------------------ 容器结构写门（2026-11-21）
+    //
+    // 对手（秘法涡流 0.7.10 的 Purge 系）已经不再只调 Entity 上的方法：
+    //   SuperClear.removeWhere → Iterator.remove（已门）/ Unsafe.putObject(backingArray, ...)
+    //   GhostPurge             → Array.set(array, i, null)
+    // 这些调用的 receiver 是 **装实体的容器/数组**，不是实体本身，isProtected(target) 判不出来。
+    // 通用判据只有一条：这个写会不会让受保护实体从容器里消失。
+
+    private static boolean containerHoldsProtected(Object container) {
+        if (container == null) {
+            return false;
+        }
+        if (container instanceof Object[] array) {
+            for (Object value : array) {
+                if (protectedKey(value)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        return containsProtected(container);
+    }
+
+    private static boolean denyContainerWrite(Object container, Object value, String site) {
+        if (trusted()) {
+            return false;
+        }
+        // 2026-11-26 自保：Unsafe 写静态字段时 receiver 是 Class 对象（staticFieldBase）。
+        // 外来代码改写我们自己的判定状态（PROTECTED / SEALED_HEALTH / 各种表）一律拒绝。
+        if (container instanceof Class<?> owner && isOwnState(owner)) {
+            fieldDenied++;
+            if (verbose && fieldDenied <= 80) {
+                log("[SanctuaryAgent] OWN-STATE-DENIED " + site + " class=" + owner.getName());
+            }
+            return true;
+        }
+        boolean deny;
+        if (value != null) {
+            deny = isProtected(value) || isProtectedDataItem(value);
+        } else {
+            deny = containerHoldsProtected(container);
+        }
+        if (deny) {
+            fieldDenied++;
+            if (verbose && fieldDenied <= 80) {
+                log("[SanctuaryAgent] CONTAINER-WRITE-DENIED " + site + " container="
+                        + (container == null ? "null" : container.getClass().getName())
+                        + " value=" + value);
+            }
+            Quarantine.strike("container:" + site);
+        }
+        return deny;
+    }
+
+    /** {@code java.lang.reflect.Array.set} 的落地门：数组元素被置 null 也算"抹掉引用"。 */
+    public static void arraySet(Object array, int index, Object value) {
+        if (denyContainerWrite(array, value, "Array.set")) {
+            return;
+        }
+        try {
+            java.lang.reflect.Array.set(array, index, value);
+        } catch (Throwable t) {
+            fail("Array.set", t);
+        }
+    }
+
+    // ------------------------------------------------------------------ Instrumentation 协议门（2026-11-21）
+    //
+    // 对手拿到的是同一个 Instrumentation 单例，三条路任意一条成立，我们在 /mods/ 类上打的
+    // 字节码门就**静默消失**（日志仍打印旧行，但拦截全放行）：
+    //   removeTransformer(...)   → 把我们的 ClassFileTransformer 从链上摘掉；
+    //   addTransformer(t, ...)   → 叠一个用对手字节覆盖我们补丁的 transformer；
+    //   redefineClasses(...)     → RedefineClasses 按规范**不重跑** ClassFileTransformer。
+    // 通用判据：mod 类在运行时不得改动 JVM 的转换协议；redefine 一律拒绝。
+
+    private static final java.util.Set<String> INSTRUMENT_SEEN =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    private static void instrumentDenied(String site) {
+        fieldDenied++;
+        log("[SanctuaryAgent] INSTRUMENT-DENIED " + site);
+    }
+
+    public static void instrumentAdd(Object inst, Object transformer, String site) {
+        instrumentDenied(site + " addTransformer");
+    }
+
+    public static void instrumentAddRetransform(Object inst, Object transformer, boolean canRetransform, String site) {
+        instrumentDenied(site + " addTransformer(canRetransform=" + canRetransform + ")");
+    }
+
+    public static boolean instrumentRemove(Object inst, Object transformer, String site) {
+        instrumentDenied(site + " removeTransformer");
+        // 摘我们的 transformer 是"拆防御"，第一次就贴标签。
+        // addTransformer 不贴：那是别人自己的插桩，贴了会误伤正常 mod。
+        Quarantine.strike("instrument:removeTransformer");
+        return false;
+    }
+
+    public static void instrumentRedefine(Object inst, Object definitions, String site) {
+        instrumentDenied(site + " redefineClasses");
+        Quarantine.strike("instrument:redefineClasses");
+    }
+
+    /** retransform 会重跑我们自己的 transformer，等于帮我们重打补丁：记录后照常转发。 */
+    public static void instrumentRetransform(Object inst, Object classes, String site) {
+        if (verbose && INSTRUMENT_SEEN.add(site)) {
+            log("[SanctuaryAgent] instrument retransform seen " + site);
+        }
+        try {
+            Class<?> iface = Class.forName("java.lang.instrument.Instrumentation");
+            iface.getMethod("retransformClasses", Class[].class).invoke(inst, classes);
+        } catch (Throwable t) {
+            if (INSTRUMENT_SEEN.add(site + "!")) {
+                log("[SanctuaryAgent] instrument retransform failed " + site + ": " + t);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ 实体读侧权威（2026-11-22）
+    //
+    // 参考 super-steve：血量放自己的存储、getHealth 读自己的、setHealth 空实现，外部怎么写都伤不到它。
+    // 傀儡不是我们的实体，但**方法体可以由我们接管** —— agent 的整方法体替换在 retransform 阶段
+    // 最后应用，优先级高于任何 @Inject（toaru 的 GungnirLivingEntityMixin 用 Integer.MAX_VALUE 也没用，
+    // 因为我们不注入、我们重写整个方法体）。
+    //
+    // 只接管四个方法体 + 一个字段：
+    //   LivingEntity#getHealth()F        → healthOrRaw
+    //   LivingEntity#isAlive()Z          → aliveOrRaw
+    //   LivingEntity#isDeadOrDying()Z    → deadOrDyingOrRaw
+    //   LivingEntity#setHealth(F)V       → setHealthGuarded
+    //   LivingEntity.f_20916_ (health)   → putFloat 门
+    //
+    // 判据仍然只有"是不是受保护傀儡"，不看任何对手名字。
+
+    private static final java.util.Map<Class<?>, Boolean> GOLEM_CLASS = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.Map<Class<?>, java.lang.reflect.Field> HEALTH_FIELDS = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.Map<Class<?>, java.lang.reflect.Field> UUID_FIELDS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** 只有 Modular Golems 谱系才可能进入保护判定；其它实体一次 map 查询就放行。 */
+    private static boolean looksGolem(Object entity) {
+        Class<?> type = entity.getClass();
+        Boolean cached = GOLEM_CLASS.get(type);
+        if (cached != null) {
+            return cached;
+        }
+        boolean hit = false;
+        for (Class<?> c = type; c != null && c != Object.class; c = c.getSuperclass()) {
+            if (c.getName().startsWith("dev.xkmc.modulargolems.")) {
+                hit = true;
+                break;
+            }
+        }
+        GOLEM_CLASS.put(type, hit);
+        return hit;
+    }
+
+    private static java.lang.reflect.Field findField(Class<?> type, String... names) {
+        for (Class<?> c = type; c != null && c != Object.class; c = c.getSuperclass()) {
+            for (String name : names) {
+                try {
+                    java.lang.reflect.Field f = c.getDeclaredField(name);
+                    f.setAccessible(true);
+                    return f;
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        return null;
+    }
+
+    /** 读 raw health 字段；这是唯一可信的数值来源（外部写被 setHealthGuarded / 字段门挡住）。 */
+    // ---- DataItem 血量读写（1.20.1 的权威位置）----
+    //
+    // 2026-11-22：1.20.1 的 LivingEntity 没有 health 字段（f_20916_ 是 int）。
+    // 真正的血量在 SynchedEntityData.get(f_20961_)。之前 rawHealth 反射找字段永远返回 0，
+    // 一旦 bodyGuard 判定放宽就会把全场血量读成 0（10:56 那次「你死了」就是这么来的）。
+
+    private static final java.util.Map<ClassLoader, Object> HEALTH_ACCESSORS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static Object healthAccessor(Class<?> type) {
+        ClassLoader loader = type.getClassLoader();
+        if (loader == null) {
+            return null;
+        }
+        Object cached = HEALTH_ACCESSORS.get(loader);
+        if (cached != null) {
+            return cached;
+        }
+        try {
+            Class<?> living = Class.forName("net.minecraft.world.entity.LivingEntity", false, loader);
+            java.lang.reflect.Field f = living.getDeclaredField("f_20961_");
+            f.setAccessible(true);
+            Object accessor = f.get(null);
+            if (accessor != null) {
+                HEALTH_ACCESSORS.put(loader, accessor);
+            }
+            return accessor;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static Object entityData(Object entity) {
+        for (String name : new String[]{"m_20088_", "getEntityData"}) {
+            try {
+                java.lang.reflect.Method m = entity.getClass().getMethod(name);
+                m.setAccessible(true);
+                return m.invoke(entity);
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
+    }
+
+    private static float dataItemHealth(Object entity) {
+        try {
+            Object accessor = healthAccessor(entity.getClass());
+            Object data = entityData(entity);
+            if (accessor == null || data == null) {
+                return Float.NaN;
+            }
+            Class<?> accessorType = accessor.getClass();
+            for (String name : new String[]{"m_135370_", "get"}) {
+                try {
+                    java.lang.reflect.Method get = data.getClass().getMethod(name, accessorType);
+                    get.setAccessible(true);
+                    Object value = get.invoke(data, accessor);
+                    return value instanceof Number n ? n.floatValue() : Float.NaN;
+                } catch (NoSuchMethodException ignored) {
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return Float.NaN;
+    }
+
+    private static void writeDataItemHealth(Object entity, float value) {
+        try {
+            Object accessor = healthAccessor(entity.getClass());
+            Object data = entityData(entity);
+            if (accessor == null || data == null) {
+                return;
+            }
+            Class<?> accessorType = accessor.getClass();
+            for (String name : new String[]{"m_135381_", "set"}) {
+                try {
+                    java.lang.reflect.Method set = data.getClass().getMethod(name, accessorType, Object.class);
+                    set.setAccessible(true);
+                    set.invoke(data, accessor, value);
+                    return;
+                } catch (NoSuchMethodException ignored) {
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static float rawHealth(Object entity) {
+        if (entity == null) {
+            return 0.0F;
+        }
+        float item = dataItemHealth(entity);
+        if (Float.isFinite(item)) {
+            return item;
+        }
+        Class<?> type = entity.getClass();
+        try {
+            java.lang.reflect.Field f = HEALTH_FIELDS.get(type);
+            if (f == null) {
+                f = findField(type, "health");
+                if (f == null) {
+                    return 0.0F;
+                }
+                HEALTH_FIELDS.put(type, f);
+            }
+            return f.getFloat(entity);
+        } catch (Throwable t) {
+            return 0.0F;
+        }
+    }
+
+    private static void writeRawHealth(Object entity, float value) {
+        if (entity == null) {
+            return;
+        }
+        writeDataItemHealth(entity, value);
+        Class<?> type = entity.getClass();
+        try {
+            java.lang.reflect.Field f = HEALTH_FIELDS.get(type);
+            if (f == null) {
+                f = findField(type, "health");
+                if (f == null) {
+                    return;
+                }
+                HEALTH_FIELDS.put(type, f);
+            }
+            f.setFloat(entity, value);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 调用栈里有没有"权威侧"的帧。
+     *
+     * <p>2026-11-22：原来只认 {@code a_silly_cat.golems_arsenal.}，结果宿主
+     * （Modular Golems 自己）给傀儡回血时也被 {@code setHealthGuarded} 拒掉 ——
+     * 日志里 {@code HEALTH-WRITE-DENIED amount=666.0/100.0} 反复刷就是这个误杀。
+     * 宿主包和我们的包一样属于权威侧。</p>
+     */
+    private static boolean callerIsHost() {
+        try {
+            return STACK.walk(frames -> frames.limit(24)
+                    .anyMatch(f -> {
+                        String cn = f.getClassName();
+                        return cn.startsWith("a_silly_cat.golems_arsenal.")
+                                || cn.startsWith("dev.xkmc.modulargolems.")
+                                || cn.startsWith("dev.xkmc.l2");
+                    }));
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    // ---- 四个被替换的方法体 ----
+
+    /** 密封血量：受保护傀儡的唯一真相，由 mod 侧每 tick 推进（HealthLedger 的 expected）。
+     *  raw {@code f_20916_} 只当投影 —— toaru / AV 把 raw 写成 0 也读不到 0。 */
+    private static final java.util.Map<java.util.UUID, Float> SEALED_HEALTH = new java.util.concurrent.ConcurrentHashMap<>();
+
+    public static void sealHealth(java.util.UUID uuid, float value) {
+        if (uuid == null || !Float.isFinite(value)) {
+            return;
+        }
+        SEALED_HEALTH.put(uuid, value);
+    }
+
+    public static void forgetSealedHealth(java.util.UUID uuid) {
+        if (uuid != null) {
+            SEALED_HEALTH.remove(uuid);
+        }
+    }
+
+    private static java.util.UUID uuidOf(Object entity) {
+        if (entity == null) {
+            return null;
+        }
+        Class<?> type = entity.getClass();
+        try {
+            java.lang.reflect.Field f = UUID_FIELDS.get(type);
+            if (f == null) {
+                f = findField(type, "f_19820_", "uuid");
+                if (f == null) {
+                    return null;
+                }
+                UUID_FIELDS.put(type, f);
+            }
+            Object id = f.get(entity);
+            return id instanceof java.util.UUID uuid ? uuid : null;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static boolean isProtectedEntityFast(Object entity) {
+        if (entity == null || !looksGolem(entity)) {
+            return false;
+        }
+        java.util.UUID uuid = uuidOf(entity);
+        return uuid != null && PROTECTED.contains(uuid);
+    }
+
+    /**
+     * 方法体前置门的判据：受保护 **且** 密封表里已经有值。
+     *
+     * <p>2026-11-22：原来还要求 {@code SEALED_HEALTH.containsKey(uuid)}。一旦 mod 侧没来得及推
+     * （`Anchor.LIVE` 为空、或在第一次 tick 之前就被处决），这里恒 false，整条 bodyGuard 变成摆设。
+     * 现在只要求"是受保护傀儡"；密封值缺失时由 {@link #healthOrRaw} 首次读取即锁定。</p>
+     */
+    public static boolean isSealed(Object entity) {
+        if (entity == null || !looksGolem(entity)) {
+            return false;
+        }
+        java.util.UUID uuid = uuidOf(entity);
+        if (uuid != null && PROTECTED.contains(uuid)) {
+            return true;
+        }
+        // 兜底：身份轮换 / attach 时序会让 PROTECTED 和实体当前 UUID 短暂对不上。
+        // 只要它确实是"有主的傀儡"，读侧就接管 —— 密封值缺失时首次读取会回填 raw，
+        // 语义等价于原版，不会把血读成 0。
+        return isOwnedGolem(entity);
+    }
+
+    /** {@code LivingEntity#getHealth()F} 的新方法体。 */
+    /* --------------------------------------------------- 假曲线（decoy，2026-11-24） */
+
+    /**
+     * 每只受保护实体「最后一次被攻击」的时间戳。
+     *
+     * <p>用来制造一条假的血量下降曲线：攻击方打完读一下，看到的是
+     * 「666 → 500 → 200 → 0」，它会以为伤害生效了、目标快死了。
+     * 真实值（{@link #SEALED_HEALTH}）一动不动。</p>
+     *
+     * <p>这样做的前提是生死判定不吃这条曲线 —— {@link #aliveOrRaw} /
+     * {@link #deadOrDyingOrRaw} 对密封实体直接短路，不看血量。</p>
+     */
+    private static final java.util.Map<java.util.UUID, Long> ATTACK_CLOCK =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** 假曲线的总时长；窗口外返回真值。 */
+    private static final long DECOY_WINDOW_MS = 3000L;
+    /**
+     * 曲线下限比例。
+     *
+     * <p>2026-11-24 改：原来最后 400ms 直接返回 0，本意是骗攻击方"打死了"。
+     * 但 {@code getHealth} 只有一个出口 —— 玩家血条读的也是它。攻击持续时
+     * converge 每 0.5 秒重新 markAttacked，时钟永远在窗口内，于是玩家看到
+     * 血条一直是空的，以为傀儡要死。
+     *
+     * <p>现在曲线只降到 15%，不再到 0：攻击方仍然看到"血量在掉"，玩家也仍然
+     * 看到"还有一点血"。真实值（{@code SEALED_HEALTH}）始终不变。</p>
+     */
+    private static final float DECOY_FLOOR = 0.15F;
+
+    /** 同一实体在这个间隔内只重置一次时钟，避免攻击持续时时钟永远刷新。 */
+    private static final long MARK_THROTTLE_MS = 400L;
+
+    private static final java.util.concurrent.atomic.AtomicLong DECOY_HITS =
+            new java.util.concurrent.atomic.AtomicLong();
+
+    /** mod 侧在 hurt 事件或 converge 检测到 raw 下降时调一次。 */
+    public static void markAttacked(Object entity) {
+        java.util.UUID id = uuidOf(entity);
+        if (id == null) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        Long prev = ATTACK_CLOCK.get(id);
+        if (prev != null && now - prev < MARK_THROTTLE_MS) {
+            return;
+        }
+        ATTACK_CLOCK.put(id, now);
+    }
+
+    public static void forgetAttackClock(java.util.UUID id) {
+        if (id != null) {
+            ATTACK_CLOCK.remove(id);
+        }
+    }
+
+    /** 窗口内返回衰减曲线，窗口外返回真值。 */
+    private static float decoy(java.util.UUID id, float real) {
+        Long since0 = ATTACK_CLOCK.get(id);
+        if (since0 == null) {
+            return real;
+        }
+        long since = System.currentTimeMillis() - since0;
+        if (since < 0L) {
+            return real;
+        }
+        if (since > DECOY_WINDOW_MS) {
+            ATTACK_CLOCK.remove(id);
+            return real;
+        }
+        DECOY_HITS.incrementAndGet();
+        float t = (float) since / (float) DECOY_WINDOW_MS;      // 0 → 1
+        float ratio = 1.0F - t;
+        if (ratio < DECOY_FLOOR) {
+            ratio = DECOY_FLOOR + (ratio * 0.05F);              // 触底后极小幅度继续降
+            if (ratio < 0.05F) {
+                ratio = 0.05F;
+            }
+        }
+        return Math.max(0.0F, real * ratio);
+    }
+
+    public static String decoyStatus() {
+        return "decoy{tracked=" + ATTACK_CLOCK.size() + " hits=" + DECOY_HITS.get() + "}";
+    }
+
+    public static float healthOrRaw(Object entity) {
+        if (entity == null) {
+            return 0.0F;
+        }
+        java.util.UUID uuid = uuidOf(entity);
+        if (uuid != null) {
+            Float sealed = SEALED_HEALTH.get(uuid);
+            if (sealed != null) {
+                return decoy(uuid, Math.max(0.0F, sealed));
+            }
+        }
+        float raw = rawHealth(entity);
+        // 首次读取即锁定：之后任何人（toaru 的 toaru$forceZeroHealth、AV 的 entityDataModify）
+        // 把 DataItem 写成 0 都不会被读出来。
+        if (uuid != null && Float.isFinite(raw)) {
+            SEALED_HEALTH.put(uuid, raw);
+        }
+        return raw;
+    }
+
+    /** {@code LivingEntity#isAlive()Z} 的新方法体。 */
+    public static boolean aliveOrRaw(Object entity) {
+        if (entity == null) {
+            return false;
+        }
+        /*
+         * 2026-11-24：密封实体永远活着，不看血量。
+         *
+         * 不能写成 healthOrRaw(entity) > 0 —— 那是旧实现，会让 decoy 返回的 0
+         * 把傀儡判成死亡。生死判定必须走真值，而密封实体的真值就是"活着"。
+         */
+        if (isSealed(entity)) {
+            return true;
+        }
+        return healthOrRaw(entity) > 0.0F;
+    }
+
+    /** {@code LivingEntity#isDeadOrDying()Z} 的新方法体。 */
+    public static boolean deadOrDyingOrRaw(Object entity) {
+        if (entity == null) {
+            return true;
+        }
+        // 同上：密封实体永远不会死，decoy 不能影响这一条
+        if (isSealed(entity)) {
+            return false;
+        }
+        return healthOrRaw(entity) <= 0.0F;
+    }
+
+
+
+    /**
+     * {@code LivingEntity#setHealth(F)V} 的新方法体。
+     *
+     * <p>受保护傀儡只接受我们自己的写入（宿主帧），外部一律丢弃 —— toaru 的
+     * {@code target.m_21153_(0.0F)}、AV 的反射 setHealth 都落在这里被吃掉。</p>
+     */
+    public static void setHealthGuarded(Object entity, float amount) {
+        if (entity == null) {
+            return;
+        }
+        if (!isSealed(entity)) {
+            writeRawHealth(entity, amount);
+            return;
+        }
+        if (trusted() || callerIsHost()) {
+            // 宿主自己改血：同时更新密封值和 DataItem，读侧立刻一致。
+            java.util.UUID id = uuidOf(entity);
+            if (id != null && Float.isFinite(amount)) {
+                SEALED_HEALTH.put(id, amount);
+            }
+            writeRawHealth(entity, amount);
+            return;
+        }
+        fieldDenied++;
+        if (verbose && fieldDenied <= 80) {
+            log("[SanctuaryAgent] HEALTH-WRITE-DENIED amount=" + amount
+                    + " uuid=" + String.valueOf(uuidOf(entity))
+                    + " caller=" + callerName());
+        }
+    }
+
+    /** 栈上第一个非 JDK 帧的类名，用于诊断"谁在写"。 */
+    private static String callerName() {
+        try {
+            return STACK.walk(frames -> frames.limit(24)
+                    .map(StackWalker.StackFrame::getClassName)
+                    .filter(n -> !n.startsWith("java.")
+                            && !n.startsWith("jdk.")
+                            && !n.startsWith("sun.")
+                            && !n.startsWith("sanctuary.agent.GuardRuntime"))
+                    .findFirst()
+                    .orElse("-"));
+        } catch (Throwable t) {
+            return "-";
+        }
+    }
+
     public static void unsafePutObject(Object unsafe, Object target, long offset, Object value, String method) {
         if (denyUnsafe(target, "Unsafe." + method)) return;
+        if (denyContainerWrite(target, value, "Unsafe." + method)) return;
         try {
             unsafeMethod(unsafe, method, Object.class, long.class, Object.class)
                     .invoke(unsafe, target, offset, value);
@@ -1423,7 +2501,21 @@ public final class GuardRuntime {
     }
 
     private static boolean denyReflect(java.lang.reflect.Field field, Object target, Object value) {
-        if (field == null || target == null || trusted()) {
+        if (field == null || trusted()) {
+            return false;
+        }
+        // 2026-11-26 自保：外来反射写我们自己的状态（静态表 / 判定开关）一律拒绝。
+        // 放在 target==null 之前：静态字段的 target 就是 null，原来的早退会漏掉这一整类写入。
+        if (isOwnState(field.getDeclaringClass())) {
+            fieldDenied++;
+            if (verbose && fieldDenied <= 80) {
+                log("[SanctuaryAgent] OWN-STATE-REFLECT-DENIED " + field.getDeclaringClass().getName()
+                        + "." + field.getName() + " value=" + value);
+            }
+            Quarantine.strike("own-state:" + field.getName());
+            return true;
+        }
+        if (target == null) {
             return false;
         }
         String name = field.getName();
@@ -1434,6 +2526,7 @@ public final class GuardRuntime {
                     log("[SanctuaryAgent] FIELD-DENIED " + name + " containerReplace target="
                             + target.getClass().getName());
                 }
+                Quarantine.strike("reflect-container:" + name);
                 return true;
             }
             return false;
@@ -1446,6 +2539,7 @@ public final class GuardRuntime {
             if (verbose && fieldDenied <= 40) {
                 log("[SanctuaryAgent] FIELD-DENIED f_135391_ dataItem value=" + value);
             }
+            Quarantine.strike("reflect-dataitem:" + name);
             return true;
         }
         Object entity = "f_135391_".equals(name) ? entityOfData(target) : target;
@@ -1453,6 +2547,7 @@ public final class GuardRuntime {
             return false;
         }
         fieldDenied++;
+        Quarantine.strike("reflect-field:" + name);
         if (verbose && fieldDenied <= 40) {
             log("[SanctuaryAgent] FIELD-DENIED " + name + " target=" + invoke(entity, "getUUID")
                     + " value=" + value);
@@ -1478,6 +2573,17 @@ public final class GuardRuntime {
         }
     }
 
+    /** 2026-12-01：受保护实体离开世界时注销，避免身份集无限增长。 */
+    public static void forgetDataItem(Object item) {
+        if (item != null) {
+            PROTECTED_DATA_ITEMS.remove(item);
+        }
+    }
+
+    public static int protectedDataItemCount() {
+        return PROTECTED_DATA_ITEMS.size();
+    }
+
     private static boolean isProtectedDataItem(Object item) {
         return item != null && PROTECTED_DATA_ITEMS.contains(item);
     }
@@ -1490,11 +2596,102 @@ public final class GuardRuntime {
                 || "f_156905_".equals(name) || "f_140150_".equals(name);
     }
 
+    // ------------------------------------------------------------------ 记录拒绝（2026-11-30）
+    //
+    // 墓碑/死亡名单/去重表的技术形状只有一个：把我们的 UUID（或实体）写进一个
+    // Map/Collection（Map<UUID,Boolean> DEAD、Set<UUID> ERASED、List<Entity> PENDING）。
+    // 判定放在写入点，看的是"值是不是我们的"，与 mod 名无关。
+    // 默认只记录（RECORD-SEEN），-Dsanctuary.record.deny=true 时才丢弃写入。
+
+    private static final java.util.concurrent.atomic.AtomicLong RECORD_SEEN =
+            new java.util.concurrent.atomic.AtomicLong();
+    private static final java.util.concurrent.atomic.AtomicLong RECORD_DENIED =
+            new java.util.concurrent.atomic.AtomicLong();
+    private static final boolean RECORD_DENY =
+            Boolean.parseBoolean(System.getProperty("sanctuary.record.deny", "false"));
+
+    public static long recordSeen() {
+        return RECORD_SEEN.get();
+    }
+
+    public static long recordDenied() {
+        return RECORD_DENIED.get();
+    }
+
+    private static boolean isOurRecord(Object value) {
+        if (value == null) {
+            return false;
+        }
+        if (value instanceof java.util.UUID uuid) {
+            return PROTECTED.contains(uuid);
+        }
+        try {
+            return isProtectedEntity(value);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static void noteRecord(String site, Object key, boolean denied) {
+        long seen = RECORD_SEEN.incrementAndGet();
+        if (denied) {
+            RECORD_DENIED.incrementAndGet();
+        }
+        if (verbose && (seen <= 20 || seen % 200 == 0)) {
+            log("[SanctuaryAgent] RECORD-" + (denied ? "DENIED " : "SEEN ") + site + " key=" + key);
+        }
+    }
+
+    /** Map.put 的替身。 */
+    public static Object mapPut(Object map, Object key, Object value) {
+        if (map == null) {
+            return null;
+        }
+        try {
+            boolean ours = isOurRecord(key) || isOurRecord(value);
+            if (ours && !trusted() && !clientUnloadFrame()) {
+                if (RECORD_DENY) {
+                    noteRecord("map.put", key, true);
+                    return null;
+                }
+                noteRecord("map.put", key, false);
+            }
+            @SuppressWarnings({"rawtypes", "unchecked"})
+            java.util.Map raw = (java.util.Map) map;
+            return raw.put(key, value);
+        } catch (Throwable t) {
+            fail("Map.put", t);
+            return null;
+        }
+    }
+
+    /** Collection.add / Set.add / List.add 的替身。 */
+    public static boolean collectionAdd(Object collection, Object value) {
+        if (collection == null) {
+            return false;
+        }
+        try {
+            if (isOurRecord(value) && !trusted() && !clientUnloadFrame()) {
+                if (RECORD_DENY) {
+                    noteRecord("collection.add", value, true);
+                    return false;
+                }
+                noteRecord("collection.add", value, false);
+            }
+            @SuppressWarnings({"rawtypes", "unchecked"})
+            java.util.Collection raw = (java.util.Collection) collection;
+            return raw.add(value);
+        } catch (Throwable t) {
+            fail("Collection.add", t);
+            return false;
+        }
+    }
+
     public static Object mapRemove(Object map, Object key) {
         if (map == null) {
             return null;
         }
-        if (!trusted() && protectedKey(key)) {
+        if (!trusted() && !clientUnloadFrame() && protectedKey(key)) {
             fieldDenied++;
             if (verbose && fieldDenied <= 40) {
                 log("[SanctuaryAgent] MAP-DENIED " + map.getClass().getName() + " key=" + key);
@@ -1513,7 +2710,7 @@ public final class GuardRuntime {
         if (map == null) {
             return null;
         }
-        if (!trusted() && protectedKey(key)) {
+        if (!trusted() && !clientUnloadFrame() && protectedKey(key)) {
             fieldDenied++;
             if (verbose && fieldDenied <= 40) {
                 log("[SanctuaryAgent] MAP-DENIED " + map.getClass().getName() + " key=" + key);
@@ -1532,7 +2729,7 @@ public final class GuardRuntime {
         if (map == null) {
             return false;
         }
-        if (!trusted() && protectedKey(key)) {
+        if (!trusted() && !clientUnloadFrame() && protectedKey(key)) {
             fieldDenied++;
             return false;
         }
@@ -1548,7 +2745,7 @@ public final class GuardRuntime {
         if (collection == null) {
             return false;
         }
-        if (!trusted() && protectedKey(value)) {
+        if (!trusted() && !clientUnloadFrame() && protectedKey(value)) {
             fieldDenied++;
             if (verbose && fieldDenied <= 40) {
                 log("[SanctuaryAgent] COLLECTION-DENIED " + collection.getClass().getName() + " value=" + value);
@@ -1567,7 +2764,7 @@ public final class GuardRuntime {
         if (iterator == null) {
             return;
         }
-        if (!trusted()) {
+        if (!trusted() && !clientUnloadFrame()) {
             Object owner = iteratorOwner(iterator);
             if (owner != null && containsProtected(owner)) {
                 fieldDenied++;
@@ -1595,6 +2792,38 @@ public final class GuardRuntime {
             return isProtectedId(id);
         }
         return isExempt(key);
+    }
+
+    // ------------------------------------------------------------------ 客户端引擎卸载窗口（2026-11-21，用户批准）
+    //
+    // 为什么需要：客户端投影会把受保护实体从 ClientLevel 的容器里摘掉
+    // （TransientEntitySectionManager / ClientLevel$EntityCallbacks）。容器门如果不区分
+    // "谁在删"，这些正常卸载也会被拒 —— 实测就是
+    //   COLLECTION-DENIED java.util.Collections$SetFromMap value=MetalGolemEntity[...]
+    //   MAP-DENIED java.util.LinkedHashMap key=112
+    // 结果是客户端实体卸不掉、容器只增不减。
+    //
+    // 判据只有引擎自己的帧，不看任何 mod 名：
+    //   1) 当前线程是客户端主线程（"Render thread"）；服务端 "Server thread" 一律不放；
+    //   2) 调用栈 14 帧内出现 ClientLevel / TransientEntitySectionManager / EntitySection 引擎帧。
+    // 对手想白嫖这个窗口，得先让引擎把它自己的卸载流程当成调用者 —— 它做不到。
+
+    private static final StackWalker STACK = StackWalker.getInstance();
+
+    private static boolean clientUnloadFrame() {
+        try {
+            if (!Thread.currentThread().getName().startsWith("Render thread")) {
+                return false;
+            }
+            return STACK.walk(frames -> frames.limit(14).anyMatch(f -> {
+                String cn = f.getClassName();
+                return cn.startsWith("net.minecraft.client.multiplayer.ClientLevel")
+                        || cn.startsWith("net.minecraft.world.level.entity.TransientEntitySectionManager")
+                        || cn.startsWith("net.minecraft.world.level.entity.EntitySection");
+            }));
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     private static boolean isProtectedId(int id) {

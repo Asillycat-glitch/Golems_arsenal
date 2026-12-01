@@ -67,19 +67,107 @@ instrumentation = inst;
                 props.getProperty("patch_object_returns", "false"));
         transformer = new SanctuaryTransformer(patchObjects);
         inst.addTransformer(transformer, true);
+        // 2026-11-28锛欽DK 鍙嶅皠闂ㄧ敓鏁堬細Method/Field 鏃╁凡鍔犺浇锛屽繀椤昏鏄惧紡 retransform銆?
+        try {
+            java.util.List<java.lang.Class<?>> targets = new java.util.ArrayList<>();
+            if (inst.isModifiableClass(java.lang.reflect.Method.class)) {
+                targets.add(java.lang.reflect.Method.class);
+            }
+            if (inst.isModifiableClass(java.lang.reflect.Field.class)) {
+                targets.add(java.lang.reflect.Field.class);
+            }
+            if (!targets.isEmpty()) {
+                inst.retransformClasses(targets.toArray(new java.lang.Class<?>[0]));
+                GuardRuntime.log("[SanctuaryAgent] jdk reflect gate installed on " + targets.size() + " class(es)");
+            } else {
+                GuardRuntime.log("[SanctuaryAgent] jdk reflect gate skipped: not modifiable");
+            }
+        } catch (Throwable t) {
+            GuardRuntime.log("[SanctuaryAgent] jdk reflect gate failed: " + t);
+        }
+        // 2026-11-23: pin ourselves to the head of the chain before every retransform
+        TransformerPriority.bind(inst, transformer);
+        // 2026-11-26: 行为标签 —— 被拒的越权方法会被换成空方法体，需要 Instrumentation 重打。
+        // Quarantine 放在 bootstrap 层（GuardRuntime 要直接调用它），所以链头抢占用 Runnable 注入。
+        Quarantine.bind(inst, TransformerPriority::pinToHead);
+        // 2026-11-27（P1）：Java 改不动的类（native 定义 / 不可 modify）走 JVMTI redefine。
+        Quarantine.bindNative(SanctuaryAgent::neuterBytes, SanctuaryAgent::nativeRedefine);
+        // 2026-11-27（热修三）：自保修复也走同一条 JVMTI 通道，避免触发 AV 的 TailGuard burst。
+        SelfGuard.bindNative(SanctuaryAgent::nativeRedefine);
         // attach 之前已经加载的外来类不会经过 transformer，必须补一次 retransform：
         // 顺带把那些类上已经应用的第三方 mixin 剥掉（mixin 是 launcher plugin，不是 transformer）。
         retransformHostile(inst);
+        // 2026-11-22：LivingEntity 这类**原版**类在 attach 时早已加载过，不走 transformer
+        // （也不在 TARGETS 里，retransformHostile 不会选中它）。方法体替换必须显式补一次，
+        // 否则 toaru 的 @Inject(HEAD, MAX_VALUE) 永远压在我们头上。
+        retransformBodyReplace(inst);
         // 把"可以开始周期重打了"的入口注册到 bootstrap 层的 GuardRuntime 上 —— mod 侧
         // 只能看到 GuardRuntime（bootstrap），看不到 SanctuaryAgent（系统类加载器）。
         GuardRuntime.setWatchStarter(SanctuaryAgent::armWatch);
         GuardRuntime.setTargetListener(SanctuaryAgent::armTargets);
         NativeLoader.installQuietly();
+        startSelfGuard(inst);
         // 2026-11-09：周期重打【不在这里】启动。加载期 retransform 会和类加载抢锁，
         // 而且 Entity/LivingEntity/DataItem 是 Mixin 大户，重定义会把所有 mod 的 mixin 一起剥掉。
         // 改成：只盯 AV 自己的 5 个类，并且由 mod 在 ServerStartedEvent 时调 armWatch() 启动。
         GuardRuntime.log("[SanctuaryAgent] installed (retransform="
                 + inst.isRetransformClassesSupported() + ", patchObjectReturns=" + patchObjects + ")");
+    }
+
+    /**
+     * 自保线程：每 30 秒给"自己的类"做一次体检 + 自愈。
+     *
+     * <p>体检的动作就是 {@code retransformClasses(ourClass)}：JVM 会把<b>当前</b>字节送进
+     * {@link SanctuaryTransformer}，{@link SelfGuard#intercept} 发现和钉住的不一样就把旧的还回去。
+     * 所以"主动 retransform"既是探测也是修复，不需要额外的比对通道。</p>
+     *
+     * <p>线程被 interrupt 时不退出——退出就等于自保失效。daemon 线程随 JVM 结束。</p>
+     */
+    private static void startSelfGuard(Instrumentation inst) {
+        if (!SelfGuard.enabled()) {
+            GuardRuntime.log("[SanctuaryAgent] selfpin=off (-Dsanctuary.selfpin=false)");
+            return;
+        }
+        Thread thread = new Thread(() -> {
+            while (true) {
+                try {
+                    // 2026-11-27：10 秒一轮。原来 3 秒 + 包含 bootstrap 类，
+                    // 在模型加载期与 defineHiddenClass 抢锁直接卡死（thread dump 已确认）。
+                    // 现在探针只碰 mod 侧守卫类；间隔收回到 10 秒。
+                    Thread.sleep(10_000L);
+                } catch (InterruptedException ignored) {
+                    // 中断状态已被清除，下一轮继续睡；绝不 return。
+                }
+                try {
+                    SelfGuard.tick(inst);
+                } catch (Throwable t) {
+                    GuardRuntime.log("[SanctuaryAgent] selfpin tick failed: " + t);
+                }
+            }
+        }, "SanctuaryAgent-SelfGuard");
+        thread.setDaemon(true);
+        thread.setContextClassLoader(SanctuaryAgent.class.getClassLoader());
+        thread.start();
+
+        // 2026-11-27：修复线程。只做"把被标脏的类还原"，一次一个、200ms 一次，
+        // 不参与类定义路径，避免和 AV 的 nativeAddTrackedClass 抢类加载锁。
+        Thread repair = new Thread(() -> {
+            while (true) {
+                try {
+                    Thread.sleep(200L);
+                } catch (InterruptedException ignored) {
+                }
+                try {
+                    SelfGuard.repairTick(inst);
+                } catch (Throwable ignored) {
+                }
+            }
+        }, "SanctuaryAgent-SelfRepair");
+        repair.setDaemon(true);
+        repair.setContextClassLoader(SanctuaryAgent.class.getClassLoader());
+        repair.start();
+
+        GuardRuntime.log("[SanctuaryAgent] selfpin armed " + SelfGuard.statusLine());
     }
 
     /** 2026-11-18：不再按对手类名做 retransform watch；恢复 watch 只看本 agent 改过的类。 */
@@ -101,7 +189,7 @@ instrumentation = inst;
                 }
             }
             for (int i = 0; i < batch.size(); i += 40) {
-                inst.retransformClasses(batch.subList(i, Math.min(i + 40, batch.size()))
+                retransform(inst, batch.subList(i, Math.min(i + 40, batch.size()))
                         .toArray(new Class<?>[0]));
             }
             // 2026-11-18：不按对手恢复类点名；通用 restore watch 在 startRestoreKiller 里。
@@ -131,9 +219,26 @@ instrumentation = inst;
      * 只盯<b>本 agent 实际改过字节的类</b>：每 3 秒对这批类 retransform 一次，
      * 我们的 transformer 会重新应用字段/调用门。谁把字节恢复回去都走同一处理。</p>
      */
+    /**
+     * 通用恢复 watch —— 2026-11-21 改为「缓存 + 分级」。
+     *
+     * <p>原实现每 3 秒做一次：{@code getAllLoadedClasses()}（实测 5430 个类）→ 挑出改过的
+     * ~312 个 → <b>逐个</b> {@code retransformClasses(c)}。也就是每轮 312 次单类重定义 +
+     * 312 次我们的 ASM。实测在 JEI 注册期把单 tick 拖到 40 秒。</p>
+     *
+     * <p>现在按用户要求：</p>
+     * <ul>
+     *   <li><b>core</b>：傀儡本体的类（实体 / 索引 / 同步 / 宿主 golem 包），每 3 秒完整重打；</li>
+     *   <li><b>writers</b>：其它被我们改过字节的写入方，每 10 轮（30 秒）批量重打一次；</li>
+     *   <li>{@code Class[]} 缓存：只有 {@code MODIFIED_CLASSES} 增长或缓存超过 30 秒才重建，
+     *       不再每轮遍历全部已加载类；</li>
+     *   <li>重打一律 40 个一批。</li>
+     * </ul>
+     */
     private static void startRestoreKiller() {
         Thread thread = new Thread(() -> {
             boolean reported = false;
+            int round = 0;
             while (true) {
                 try {
                     Thread.sleep(3000L);
@@ -145,25 +250,21 @@ instrumentation = inst;
                     continue;
                 }
                 try {
-                    java.util.Set<String> names = SanctuaryTransformer.modifiedClassNames();
-                    if (names.isEmpty()) {
-                        continue;
+                    round++;
+                    WatchCache cache = watchCache(inst);
+                    retransformBatched(inst, cache.core);
+                    if (round % 10 == 0) {
+                        retransformBatched(inst, cache.writers);
                     }
-                    java.util.List<Class<?>> batch = new java.util.ArrayList<>();
-                    for (Class<?> c : inst.getAllLoadedClasses()) {
-                        if (names.contains(c.getName().replace('.', '/')) && inst.isModifiableClass(c)) {
-                            batch.add(c);
-                        }
-                    }
-                    for (Class<?> c : batch) {
-                        try {
-                            inst.retransformClasses(c);
-                        } catch (Throwable ignored) {
-                        }
+                    if (round % 20 == 0) {
+                        // LivingEntity 这种巨型类：每 60 秒补一次就够，每 3 秒重算 frames 会明显卡。
+                        retransformBatched(inst, cache.sealed);
                     }
                     if (!reported) {
-                        GuardRuntime.log("[SanctuaryAgent] restore watch armed (3s), modified="
-                                + SanctuaryTransformer.modifiedClassCount());
+                        GuardRuntime.log("[SanctuaryAgent] restore watch armed (core 3s / writers 30s / sealed 60s) core="
+                                + cache.core.length + " writers=" + cache.writers.length
+                                + " sealed=" + cache.sealed.length
+                                + " modified=" + SanctuaryTransformer.modifiedClassCount());
                         reported = true;
                     }
                 } catch (Throwable t) {
@@ -176,12 +277,128 @@ instrumentation = inst;
         }, "SanctuaryRestoreWatch");
         thread.setDaemon(true);
         thread.start();
-        GuardRuntime.log("[SanctuaryAgent] restore watch thread started (3s)");
+        GuardRuntime.log("[SanctuaryAgent] restore watch thread started (core 3s / writers 30s)");
+    }
+
+    // ------------------------------------------------------------------ 重打缓存（2026-11-21）
+
+    private static final class WatchCache {
+        final Class<?>[] core;
+        final Class<?>[] writers;
+        final Class<?>[] sealed;
+        final int modified;
+        final long builtAt;
+
+        WatchCache(Class<?>[] core, Class<?>[] writers, Class<?>[] sealed, int modified, long builtAt) {
+            this.core = core;
+            this.writers = writers;
+            this.sealed = sealed;
+            this.modified = modified;
+            this.builtAt = builtAt;
+        }
+    }
+
+    private static volatile WatchCache watchCache;
+
+    /** 傀儡本体相关：这些类的门消失 = 实体自己不再被保护，必须每轮重打。 */
+    private static boolean isGolemCore(String internal) {
+        if (SanctuaryTransformer.hasBodyReplace(internal)) {
+            // LivingEntity 这类巨型类走 COMPUTE_FRAMES 重打一次很贵，单独放 sealed 组（60 秒一轮）。
+            return false;
+        }
+        return internal.startsWith("net/minecraft/world/entity/")
+                || internal.startsWith("net/minecraft/world/level/entity/")
+                || internal.startsWith("net/minecraft/network/syncher/")
+                || internal.startsWith("net/minecraft/util/ClassInstanceMultiMap")
+                || internal.startsWith("dev/xkmc/modulargolems/")
+                || internal.startsWith("dev/xkmc/l2")
+                || internal.startsWith("a_silly_cat/golems_arsenal/");
+    }
+
+    /** 取（可能缓存的）重打目标；只有 modified 变化或缓存超 30 秒才扫全部已加载类。 */
+    private static WatchCache watchCache(Instrumentation inst) {
+        WatchCache cache = watchCache;
+        long now = System.currentTimeMillis();
+        int modified = SanctuaryTransformer.modifiedClassCount();
+        if (cache != null && cache.modified == modified && now - cache.builtAt < 30_000L) {
+            return cache;
+        }
+        java.util.Set<String> names = SanctuaryTransformer.modifiedClassNames();
+        java.util.List<Class<?>> core = new java.util.ArrayList<>();
+        java.util.List<Class<?>> writers = new java.util.ArrayList<>();
+        java.util.List<Class<?>> sealed = new java.util.ArrayList<>();
+        for (Class<?> c : inst.getAllLoadedClasses()) {
+            if (!inst.isModifiableClass(c)) {
+                continue;
+            }
+            String internal = c.getName().replace('.', '/');
+            if (SanctuaryTransformer.hasBodyReplace(internal)) {
+                sealed.add(c);
+                continue;
+            }
+            if (!names.contains(internal)) {
+                continue;
+            }
+            if (isGolemCore(internal)) {
+                core.add(c);
+            } else {
+                writers.add(c);
+            }
+        }
+        WatchCache built = new WatchCache(core.toArray(new Class<?>[0]),
+                writers.toArray(new Class<?>[0]),
+                sealed.toArray(new Class<?>[0]), modified, now);
+        watchCache = built;
+        GuardRuntime.log("[SanctuaryAgent] watch cache rebuilt core=" + built.core.length
+                + " writers=" + built.writers.length
+                + " sealed=" + built.sealed.length + " modified=" + modified);
+        return built;
+    }
+
+    /** 批量重打：40 个一批，减少 JVM 侧 redefine 次数。 */
+    private static void retransformBatched(Instrumentation inst, Class<?>[] classes) {
+        if (classes == null || classes.length == 0) {
+            return;
+        }
+        for (int i = 0; i < classes.length; i += 40) {
+            int end = Math.min(i + 40, classes.length);
+            Class<?>[] slice = java.util.Arrays.copyOfRange(classes, i, end);
+            try {
+                retransform(inst, slice);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    /**
+     * 2026-11-22：对已加载的「方法体替换」目标类补一次 retransform。
+     *
+     * <p>这些是原版类（LivingEntity），既不在 TARGETS 里、也不一定在 attach 之后才加载，
+     * 所以 defineClass 阶段的门可能整段错过。补这一次之后，restore watch 的 core 组
+     * 每 3 秒会继续重打（LivingEntity 落在 {@code net/minecraft/world/entity/} 前缀下）。</p>
+     */
+    private static void retransformBodyReplace(Instrumentation inst) {
+        try {
+            java.util.List<Class<?>> batch = new java.util.ArrayList<>();
+            for (Class<?> c : inst.getAllLoadedClasses()) {
+                if (SanctuaryTransformer.hasBodyReplace(c.getName().replace('.', '/'))
+                        && inst.isModifiableClass(c)) {
+                    batch.add(c);
+                }
+            }
+            if (batch.isEmpty()) {
+                GuardRuntime.log("[SanctuaryAgent] body-replace: no loaded target yet");
+                return;
+            }
+            retransform(inst, batch.toArray(new Class<?>[0]));
+            GuardRuntime.log("[SanctuaryAgent] body-replace retransformed=" + batch.size());
+        } catch (Throwable t) {
+            GuardRuntime.log("[SanctuaryAgent] body-replace retransform failed: " + t);
+        }
     }
 
     /** 只重转 SanctuaryTransformer 真正改过字节的类。 */
-    private static void retransformModified(Instrumentation inst) {
-        java.util.Set<String> names = SanctuaryTransformer.modifiedClassNames();
+    private static void retransformModified(Instrumentation inst) {        java.util.Set<String> names = SanctuaryTransformer.modifiedClassNames();
         if (names.isEmpty()) {
             return;
         }
@@ -197,7 +414,7 @@ instrumentation = inst;
         }
         for (int i = 0; i < batch.size(); i += 40) {
             try {
-                inst.retransformClasses(batch.subList(i,
+                retransform(inst, batch.subList(i,
                         Math.min(i + 40, batch.size())).toArray(new Class<?>[0]));
             } catch (Throwable ignored) {
             }
@@ -239,10 +456,10 @@ instrumentation = inst;
                 tick++;
                 try {
                     if (!small.isEmpty()) {
-                        inst.retransformClasses(small.toArray(new Class<?>[0]));
+                        retransform(inst, small.toArray(new Class<?>[0]));
                     }
                     if (tick % 10 == 0 && !big.isEmpty()) {
-                        inst.retransformClasses(big.toArray(new Class<?>[0]));
+                        retransform(inst, big.toArray(new Class<?>[0]));
                     }
                 } catch (Throwable ignored) {
                 }
@@ -254,6 +471,11 @@ instrumentation = inst;
 
     /** 原版关卡类单独一条慢线程：它们太大，1 秒重打会卡。 */
     private static void startVanillaRegate(Instrumentation inst) {
+        if (!SanctuaryTransformer.hasVanillaGates()) {
+            // VANILLA_GATES 为空时这条线程只是每 20 秒遍历一遍全部已加载类，纯浪费。
+            GuardRuntime.log("[SanctuaryAgent] vanilla regate skipped (no vanilla gates)");
+            return;
+        }
         try {
             Thread thread = new Thread(() -> {
                 while (true) {
@@ -266,7 +488,7 @@ instrumentation = inst;
                         for (Class<?> c : inst.getAllLoadedClasses()) {
                             String n = c.getName().replace('.', '/');
                             if (SanctuaryTransformer.isVanillaGateClass(n) && inst.isModifiableClass(c)) {
-                                inst.retransformClasses(c);
+                                retransform(inst, c);
                             }
                         }
                     } catch (Throwable ignored) {
@@ -292,6 +514,17 @@ instrumentation = inst;
             return;
         }
         watchArmed = true;
+        // 2026-11-22：宿主类权威层是否真的落地，必须显式报告。
+        // 之前它静默失效过一次（GuardedEntity 在 attach 前已加载，没人补 retransform）。
+        try {
+            if (!SanctuaryTransformer.modifiedClassNames().contains(SanctuaryTransformer.GUARDED_ENTITY)) {
+                GuardRuntime.log("[SanctuaryAgent] WARN guarded-entity layer INACTIVE (host class not patched);"
+                        + " golem health authority falls back to LivingEntity only");
+            } else {
+                GuardRuntime.log("[SanctuaryAgent] guarded-entity layer active");
+            }
+        } catch (Throwable ignored) {
+        }
         Instrumentation inst = instrumentation;
         if (inst != null) {
             // startRetransformWatch(inst);  // 打架：它 150ms 就 burst，我们追不上，先关
@@ -327,7 +560,7 @@ instrumentation = inst;
                         return;
                     }
                     try {
-                        inst.retransformClasses(watched.toArray(new Class<?>[0]));
+                        retransform(inst, watched.toArray(new Class<?>[0]));
                     } catch (Throwable t) {
             try {
                 java.io.StringWriter sw = new java.io.StringWriter();
@@ -350,6 +583,7 @@ instrumentation = inst;
         }
     }
 
+
     private static void retransformHostile(Instrumentation inst) {
         try {
             java.util.List<Class<?>> batch = new java.util.ArrayList<>();
@@ -366,7 +600,7 @@ instrumentation = inst;
                 }
             }
             for (int i = 0; i < batch.size(); i += 40) {
-                inst.retransformClasses(batch.subList(i, Math.min(i + 40, batch.size()))
+                retransform(inst, batch.subList(i, Math.min(i + 40, batch.size()))
                         .toArray(new Class<?>[0]));
             }
             GuardRuntime.log("[SanctuaryAgent] retransformed hostile classes=" + batch.size()
@@ -390,6 +624,46 @@ instrumentation = inst;
         }
     }
 
+    /**
+     * P1：把类字节过一遍我们的 transformer，生成"空方法体"版本（供 JVMTI redefine 用）。
+     *
+     * <p>必须用同一个 transformer 实例：quarantine 分支在 {@code visitMethod} 最前面，
+     * 只有它知道哪些方法被打了标签。</p>
+     */
+    private static byte[] neuterBytes(Class<?> type) {
+        SanctuaryTransformer t = transformer;
+        if (type == null || t == null) {
+            return null;
+        }
+        try {
+            byte[] bytes = readClassBytes(type);
+            if (bytes == null || bytes.length == 0) {
+                return null;
+            }
+            return t.transform(type.getClassLoader(), type.getName().replace('.', '/'), type,
+                    type.getProtectionDomain(), bytes);
+        } catch (Throwable th) {
+            return null;
+        }
+    }
+
+    /** P1：反射调用 mod 侧的 NativeProbe.redefine（它持有 DLL 与 JVMTI 环境）。 */
+    private static int nativeRedefine(String dotted, byte[] bytes) {
+        try {
+            ClassLoader loader = GuardRuntime.modLoader();
+            if (loader == null) {
+                loader = Thread.currentThread().getContextClassLoader();
+            }
+            Class<?> probe = Class.forName(
+                    "a_silly_cat.golems_arsenal.guard.sanctuary.NativeProbe", false, loader);
+            Object rc = probe.getMethod("redefine", String.class, byte[].class)
+                    .invoke(null, dotted, bytes);
+            return rc instanceof Number number ? number.intValue() : -1;
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
     public static Instrumentation instrumentation() {
         return instrumentation;
     }
@@ -402,6 +676,31 @@ instrumentation = inst;
      * bootstrap 是唯一所有加载器都可见的层；但整个 agent 含 shade 过的 ASM，塞进 bootstrap
      * 会和 Forge/ModLauncher 的 ASM 冲突，所以只放一个只含 GuardRuntime 的小 stub。</p>
      */
+    /**
+     * 所有 retransform 的统一入口（2026-11-23）。
+     *
+     * <p>每次调用前先把我们的 transformer 钉回链头：HotSpot 的 TransformerManager 按
+     * mTransformerList <b>逆序</b>调用，index 0 的最后执行、最后返回，它的字节才是最终结果。
+     * 我们是运行时 attach，天然被追加到末尾、最先执行，于是会被后注册的一方覆盖。</p>
+     *
+     * <p>钉在头部只认"哪个元素包着我们自己那个 transformer 引用"，不含任何对方的标识。</p>
+     */
+    private static void retransform(Instrumentation inst, Class<?>... classes) {
+        TransformerPriority.pinToHead();
+        try {
+        GuardRuntime.trustEnter();
+        try {
+            inst.retransformClasses(classes);
+        } finally {
+            GuardRuntime.trustExit();
+        }
+        } catch (java.lang.instrument.UnmodifiableClassException e) {
+            GuardRuntime.log("[SanctuaryAgent] retransform rejected (unmodifiable): " + e.getMessage());
+        } catch (Throwable t) {
+            GuardRuntime.log("[SanctuaryAgent] retransform failed: " + t);
+        }
+    }
+
     private static void appendBootstrapStub(Instrumentation inst) {
         try (java.io.InputStream in = SanctuaryAgent.class.getResourceAsStream("/sanctuary-bootstrap.jar")) {
             if (in == null) {

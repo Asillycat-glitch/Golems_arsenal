@@ -8,20 +8,31 @@
 //
 // 注意：覆盖前必须把原始函数指针单独存下来（不能再从表里取，表已经被改过了）。
 //
-// 构建：
-//   zig cc -shared -O2 -o sanctuary-win-x86_64.arcane sanctuary_jvmhook.c ^
-//     -I<JDK>\include -I<JDK>\include\win32
+// v3（2026-12-01）—— 把"检测到了什么"变成可测、可看：
+//   1) install() 里补 (*env)->GetJavaVM(env, &g_vm)：之前 g_vm 只在 Agent_OnAttach 里赋值，
+//      走 System.load + install() 时恒为 NULL，于是 install_jvmti_gate() 恒返回 -31，
+//      JVMTI 表门**从来没有装上过**（而且返回值被忽略，日志里也看不出来）。
+//   2) 新增诊断导出：allowed / gate / lastSite / diag，配合 Java 侧 statusLine。
+//   3) 新增离线测试导出（类 sanctuary.jvmhook.HookTest）：直接经**已打补丁的表**写字段，
+//      让"检测是否命中"可以在没有 Minecraft 的 JVM 里断言。
+//
+// 构建：native/build.ps1（zig cc，无需 MSVC）
+// 测试：native/test.ps1
 
 #include <windows.h>
 #include <jni.h>
+#include <jvmti.h>
 #include <stdint.h>
 #include <string.h>
 #include <stdio.h>
+
+static int install_jvmti_gate(JNIEnv* env);
 
 static JavaVM* g_vm = NULL;
 static jclass g_runtime_class = NULL;
 static jmethodID g_native_field_write = NULL;
 static int g_installed = 0;
+static int g_install_code = 0;
 
 // 原始函数指针（覆盖前抓下来，之后所有转发都用它们）
 static jclass (JNICALL *o_FindClass)(JNIEnv*, const char*);
@@ -34,47 +45,60 @@ static void (JNICALL *o_SetObjectField)(JNIEnv*, jobject, jfieldID, jobject);
 static void (JNICALL *o_SetFloatField)(JNIEnv*, jobject, jfieldID, jfloat);
 static void (JNICALL *o_SetDoubleField)(JNIEnv*, jobject, jfieldID, jdouble);
 
-static long g_nativeBlocked = 0;
+// ---- 诊断计数（2026-12-01） ----
+static volatile LONG g_allowed = 0;
+static volatile LONG g_blocked = 0;
+static char g_last_site[64] = "none";
+static char g_last_jvmti_op[32] = "none";
+
+static void note_site(const char* site) {
+    if (site == NULL) {
+        return;
+    }
+    snprintf(g_last_site, sizeof(g_last_site), "%s", site);
+}
 
 // 让 Java 侧决定这次字段写要不要丢
 static int java_allows(JNIEnv* env, jobject obj, const char* site) {
+    note_site(site);
     if (env == NULL || obj == NULL || g_runtime_class == NULL || g_native_field_write == NULL
             || o_NewStringUTF == NULL || o_CallStaticBooleanMethod == NULL) {
-        return 1; // 拿不到策略时放行，避免把游戏写坏
+        InterlockedIncrement(&g_allowed);   // 拿不到策略时放行，避免把游戏写坏
+        return 1;
     }
     jstring jsite = o_NewStringUTF(env, site);
     if (jsite == NULL) {
+        InterlockedIncrement(&g_allowed);
         return 1;
     }
     jboolean allowed = o_CallStaticBooleanMethod(env, g_runtime_class, g_native_field_write, obj, jsite);
     if (o_DeleteLocalRef != NULL) {
         o_DeleteLocalRef(env, jsite);
     }
-    return allowed == JNI_TRUE;
+    if (allowed == JNI_TRUE) {
+        InterlockedIncrement(&g_allowed);
+        return 1;
+    }
+    InterlockedIncrement(&g_blocked);
+    return 0;
 }
 
 // ---- 桩 ----
 static void JNICALL hook_SetObjectField(JNIEnv* env, jobject obj, jfieldID field, jobject value) {
     if (java_allows(env, obj, "jni.SetObjectField")) {
         o_SetObjectField(env, obj, field, value);
-    } else {
-        g_nativeBlocked++;
     }
 }
 
 static void JNICALL hook_SetFloatField(JNIEnv* env, jobject obj, jfieldID field, jfloat value) {
     if (java_allows(env, obj, "jni.SetFloatField")) {
         o_SetFloatField(env, obj, field, value);
-    } else {
-        g_nativeBlocked++;
     }
 }
 
 static void JNICALL hook_SetDoubleField(JNIEnv* env, jobject obj, jfieldID field, jdouble value) {
     if (java_allows(env, obj, "jni.SetDoubleField")) {
         o_SetDoubleField(env, obj, field, value);
-    } else {
-        g_nativeBlocked++;
     }
 }
 
@@ -104,7 +128,8 @@ static int bind_java(JNIEnv* env) {
     if (g_runtime_class != NULL) {
         return 1;
     }
-    if (env == NULL) return -11; if (o_FindClass == NULL) return -12;
+    if (env == NULL) return -11;
+    if (o_FindClass == NULL) return -12;
     jclass local = o_FindClass(env, "sanctuary/agent/GuardRuntime");
     if (local == NULL) return -13;
     g_runtime_class = (jclass) o_NewGlobalRef(env, local);
@@ -146,26 +171,181 @@ static int install_hook(JNIEnv* env) {
     table->SetDoubleField = hook_SetDoubleField;
     VirtualProtect((LPVOID) table, sizeof(*table), oldProtect, &oldProtect);
 
+    // 3) JVMTI 表门（v3：先把 JavaVM 拿到，install() 路径下原本恒为 NULL）
+    install_jvmti_gate(env);
     g_installed = 1;
     return 1;
 }
 
 // 导出：System.load 之后由 NativeLoader 调用
+// ---- JVMTI gate (2026-11-30) ----
+// jvmtiEnv->RedefineClasses / RetransformClasses / AddCapabilities do not go through any
+// Java method, so no mixin/transformer can see them. Same trick as the JNI table:
+// VirtualProtect the table page and swap the entries in place. The Java side decides
+// (GuardRuntime.nativeJvmtiAllowed) - only our own trusted scope is allowed.
+static jvmtiEnv* g_jvmti = NULL;
+static jvmtiError (JNICALL *o_RedefineClasses)(jvmtiEnv*, jint, const jvmtiClassDefinition*);
+static jvmtiError (JNICALL *o_RetransformClasses)(jvmtiEnv*, jint, const jclass*);
+static jvmtiError (JNICALL *o_AddCapabilities)(jvmtiEnv*, const jvmtiCapabilities*);
+static jmethodID g_jvmti_allowed = NULL;
+static volatile LONG g_jvmtiBlocked = 0;
+static int g_gate_status = 0;   // 1 = 已装；负值 = 失败码；0 = 未尝试
+
+static int java_jvmti_allows(JNIEnv* env, const char* op) {
+    if (op != NULL) {
+        snprintf(g_last_jvmti_op, sizeof(g_last_jvmti_op), "%s", op);
+    }
+    if (env == NULL || g_runtime_class == NULL || g_jvmti_allowed == NULL || o_NewStringUTF == NULL) {
+        return 0;
+    }
+    jstring jop = o_NewStringUTF(env, op);
+    if (jop == NULL) return 0;
+    jboolean ok = o_CallStaticBooleanMethod(env, g_runtime_class, g_jvmti_allowed, jop);
+    if (o_DeleteLocalRef != NULL) o_DeleteLocalRef(env, jop);
+    return ok == JNI_TRUE;
+}
+
+static jvmtiError JNICALL hook_RedefineClasses(jvmtiEnv* e, jint n, const jvmtiClassDefinition* d) {
+    JNIEnv* env = NULL;
+    if (g_vm != NULL) (*g_vm)->GetEnv(g_vm, (void**) &env, JNI_VERSION_1_8);
+    if (!java_jvmti_allows(env, "RedefineClasses")) { InterlockedIncrement(&g_jvmtiBlocked); return JVMTI_ERROR_NOT_AVAILABLE; }
+    return o_RedefineClasses(e, n, d);
+}
+
+static jvmtiError JNICALL hook_RetransformClasses(jvmtiEnv* e, jint n, const jclass* c) {
+    JNIEnv* env = NULL;
+    if (g_vm != NULL) (*g_vm)->GetEnv(g_vm, (void**) &env, JNI_VERSION_1_8);
+    if (!java_jvmti_allows(env, "RetransformClasses")) { InterlockedIncrement(&g_jvmtiBlocked); return JVMTI_ERROR_NOT_AVAILABLE; }
+    return o_RetransformClasses(e, n, c);
+}
+
+static jvmtiError JNICALL hook_AddCapabilities(jvmtiEnv* e, const jvmtiCapabilities* c) {
+    JNIEnv* env = NULL;
+    if (g_vm != NULL) (*g_vm)->GetEnv(g_vm, (void**) &env, JNI_VERSION_1_8);
+    if (!java_jvmti_allows(env, "AddCapabilities")) { InterlockedIncrement(&g_jvmtiBlocked); return JVMTI_ERROR_NOT_AVAILABLE; }
+    return o_AddCapabilities(e, c);
+}
+
+static int install_jvmti_gate(JNIEnv* env) {
+    if (g_jvmti != NULL) {
+        g_gate_status = 1;
+        return 1;
+    }
+    if (g_vm == NULL) {
+        g_gate_status = -31;
+        return -31;
+    }
+    if ((*g_vm)->GetEnv(g_vm, (void**) &g_jvmti, JVMTI_VERSION_1_2) != JNI_OK || g_jvmti == NULL) {
+        g_gate_status = -32;
+        return -32;
+    }
+    if (o_GetStaticMethodID == NULL || g_runtime_class == NULL) {
+        g_gate_status = -33;
+        return -33;
+    }
+    g_jvmti_allowed = o_GetStaticMethodID(env, g_runtime_class, "nativeJvmtiAllowed", "(Ljava/lang/String;)Z");
+    if (g_jvmti_allowed == NULL) {
+        g_gate_status = -33;
+        return -33;
+    }
+    const struct jvmtiInterface_1_** p = (const struct jvmtiInterface_1_**) g_jvmti;
+    struct jvmtiInterface_1_* table = (struct jvmtiInterface_1_*) *p;
+    if (table == NULL) {
+        g_gate_status = -34;
+        return -34;
+    }
+    o_RedefineClasses = table->RedefineClasses;
+    o_RetransformClasses = table->RetransformClasses;
+    o_AddCapabilities = table->AddCapabilities;
+    DWORD oldP = 0;
+    if (!VirtualProtect((LPVOID) table, sizeof(*table), PAGE_READWRITE, &oldP)) {
+        g_gate_status = -35;
+        return -35;
+    }
+    table->RedefineClasses = hook_RedefineClasses;
+    table->RetransformClasses = hook_RetransformClasses;
+    table->AddCapabilities = hook_AddCapabilities;
+    VirtualProtect((LPVOID) table, sizeof(*table), oldP, &oldP);
+    g_gate_status = 1;
+    return 1;
+}
+
+__declspec(dllexport) jint JNICALL Java_sanctuary_agent_NativeLoader_jvmtiBlocked(JNIEnv* env, jclass cls) {
+    (void) env;
+    (void) cls;
+    return (jint) g_jvmtiBlocked;
+}
+
 __declspec(dllexport) jint JNICALL Java_sanctuary_agent_NativeLoader_install(JNIEnv* env, jclass cls) {
     (void) cls;
+    if (env == NULL) {
+        g_install_code = -10;
+        return -10;
+    }
+    // v3：install() 是实际使用的路径，JavaVM 必须在这里拿，
+    // 否则 install_jvmti_gate() 永远 -31（JVMTI 表门从来没装上）。
+    if (g_vm == NULL) {
+        if ((*env)->GetJavaVM(env, &g_vm) != JNI_OK || g_vm == NULL) {
+            g_install_code = -16;
+            return -16;
+        }
+    }
     capture_table(env);
-    { int b = bind_java(env); if (b != 1) return b; int h = install_hook(env); return h; }
+    int b = bind_java(env);
+    if (b != 1) {
+        g_install_code = b;
+        return b;
+    }
+    int h = install_hook(env);
+    g_install_code = h;
+    return h;
 }
 
 __declspec(dllexport) jint JNICALL Java_sanctuary_agent_NativeLoader_blocked(JNIEnv* env, jclass cls) {
-    (void) env; (void) cls;
-    return (jint) g_nativeBlocked;
+    (void) env;
+    (void) cls;
+    return (jint) g_blocked;
+}
+
+__declspec(dllexport) jint JNICALL Java_sanctuary_agent_NativeLoader_allowed(JNIEnv* env, jclass cls) {
+    (void) env;
+    (void) cls;
+    return (jint) g_allowed;
+}
+
+__declspec(dllexport) jint JNICALL Java_sanctuary_agent_NativeLoader_gate(JNIEnv* env, jclass cls) {
+    (void) env;
+    (void) cls;
+    return (jint) g_gate_status;
+}
+
+__declspec(dllexport) jstring JNICALL Java_sanctuary_agent_NativeLoader_lastSite(JNIEnv* env, jclass cls) {
+    (void) cls;
+    return (*env)->NewStringUTF(env, g_last_site);
+}
+
+/**
+ * 一行诊断（Java 侧 /ga guard diag 直接贴）。
+ * 只包含数字与短名，不含对象标识 —— 可以安全写进日志。
+ */
+__declspec(dllexport) jstring JNICALL Java_sanctuary_agent_NativeLoader_diag(JNIEnv* env, jclass cls) {
+    (void) cls;
+    char buf[512];
+    snprintf(buf, sizeof(buf),
+             "loaded=1 installed=%d code=%d jnitable{allow=%ld deny=%ld last=%s} "
+             "jvmti{gate=%d deny=%ld last=%s} vm=%s",
+             g_installed, g_install_code,
+             (long) g_allowed, (long) g_blocked, g_last_site,
+             g_gate_status, (long) g_jvmtiBlocked, g_last_jvmti_op,
+             g_vm != NULL ? "yes" : "null");
+    return (*env)->NewStringUTF(env, buf);
 }
 
 // 兼容 -agentpath 路径（可选）
 __declspec(dllexport) jint JNICALL Agent_OnAttach(JavaVM* vm, char* options, void* reserved) {
     JNIEnv* env = NULL;
-    (void) options; (void) reserved;
+    (void) options;
+    (void) reserved;
     g_vm = vm;
     if ((*vm)->GetEnv(vm, (void**) &env, JNI_VERSION_1_8) != JNI_OK) {
         return JNI_ERR;
@@ -177,8 +357,91 @@ __declspec(dllexport) jint JNICALL Agent_OnAttach(JavaVM* vm, char* options, voi
     return install_hook(env) ? JNI_OK : JNI_ERR;
 }
 
+// ---- 离线测试入口（2026-12-01） ----
+//
+// 这三个函数只给 native/test 下的 SanctuaryHookTest 用：它们**直接调用 (*env)->SetXxxField**，
+// 也就是走"已经被 install() 打过补丁的那张表"，因此能真实验证桩有没有命中。
+// 不需要 Minecraft，不需要 agent：只要把 sanctuary.agent.GuardRuntime / NativeLoader 的
+// 测试桩放进 classpath 即可（JNI 只按"类名+方法名"绑定）。
+
+static jfieldID lookup_field(JNIEnv* env, jobject target, jstring name, const char* sig) {
+    if (env == NULL || target == NULL || name == NULL) {
+        return NULL;
+    }
+    const char* n = (*env)->GetStringUTFChars(env, name, NULL);
+    if (n == NULL) {
+        return NULL;
+    }
+    jclass c = (*env)->GetObjectClass(env, target);
+    jfieldID f = c == NULL ? NULL : (*env)->GetFieldID(env, c, n, sig);
+    (*env)->ReleaseStringUTFChars(env, name, n);
+    if (c != NULL) {
+        (*env)->DeleteLocalRef(env, c);
+    }
+    return f;
+}
+
+__declspec(dllexport) jint JNICALL
+Java_sanctuary_jvmhook_HookTest_writeFloat(JNIEnv* env, jclass cls, jobject target, jstring name, jfloat value) {
+    (void) cls;
+    jfieldID f = lookup_field(env, target, name, "F");
+    if (f == NULL) {
+        return -1;
+    }
+    (*env)->SetFloatField(env, target, f, value);   // ← 经过被打补丁的表
+    return 0;
+}
+
+__declspec(dllexport) jint JNICALL
+Java_sanctuary_jvmhook_HookTest_writeDouble(JNIEnv* env, jclass cls, jobject target, jstring name, jdouble value) {
+    (void) cls;
+    jfieldID f = lookup_field(env, target, name, "D");
+    if (f == NULL) {
+        return -1;
+    }
+    (*env)->SetDoubleField(env, target, f, value);  // ← 经过被打补丁的表
+    return 0;
+}
+
+__declspec(dllexport) jint JNICALL
+Java_sanctuary_jvmhook_HookTest_writeObject(JNIEnv* env, jclass cls, jobject target, jstring name, jobject value) {
+    (void) cls;
+    jfieldID f = lookup_field(env, target, name, "Ljava/lang/Object;");
+    if (f == NULL) {
+        return -1;
+    }
+    (*env)->SetObjectField(env, target, f, value);  // ← 经过被打补丁的表
+    return 0;
+}
+
+/** 读回避开了门（GetFloatField 没被替换），用来断言"写到底有没有生效"。 */
+__declspec(dllexport) jint JNICALL
+Java_sanctuary_jvmhook_HookTest_readFloat(JNIEnv* env, jclass cls, jobject target, jstring name, jfloatArray out) {
+    (void) cls;
+    jfieldID f = lookup_field(env, target, name, "F");
+    if (f == NULL || out == NULL) {
+        return -1;
+    }
+    jfloat v = (*env)->GetFloatField(env, target, f);
+    (*env)->SetFloatArrayRegion(env, out, 0, 1, &v);
+    return 0;
+}
+
+__declspec(dllexport) jint JNICALL
+Java_sanctuary_jvmhook_HookTest_readDouble(JNIEnv* env, jclass cls, jobject target, jstring name, jdoubleArray out) {
+    (void) cls;
+    jfieldID f = lookup_field(env, target, name, "D");
+    if (f == NULL || out == NULL) {
+        return -1;
+    }
+    jdouble v = (*env)->GetDoubleField(env, target, f);
+    (*env)->SetDoubleArrayRegion(env, out, 0, 1, &v);
+    return 0;
+}
+
 BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
-    (void) module; (void) reserved;
+    (void) module;
+    (void) reserved;
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(module);
     }

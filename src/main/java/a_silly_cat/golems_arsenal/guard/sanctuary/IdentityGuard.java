@@ -48,6 +48,8 @@ public final class IdentityGuard {
     private static long rotated;
     private static long washed;
     private static long failed;
+    /** 2026-12-01：setUUID 写入没生效的次数（宿主/上游取消或回写）。 */
+    private static long noop;
 
     private IdentityGuard() {
     }
@@ -153,6 +155,25 @@ public final class IdentityGuard {
             return false;
         }
 
+        // 2026-12-01（日志实证）：有的宿主实体上 setUUID 会被上游取消/立刻回写，
+        // 实体的 UUID 根本没变。此时如果继续 migrate，会把世界索引迁到一个
+        // **实体自己都不认识的 UUID** 上 —— 下一 tick 就查不到它，于是
+        // INDEX-READDED / watchdog readded / "UUID of added entity already exists" 刷屏，
+        // 而每次被拒的移除又会再换一个新名字（LAST_ROTATE 记的是新 UUID，节流永远不命中）。
+        // 2026-12-01 的一局日志：769 次 ROTATED，只有 4 个不同 old、769 个不同 fresh，
+        // 且没有任何 fresh 再作为 old 出现 —— 就是这条。
+        if (!fresh.equals(golem.getUUID())) {
+            noop++;
+            LAST_ROTATE.put(old, now);   // 用实体真实的 UUID 节流，别再每 tick 试
+            FAKE_DEAD.add(old);
+            if (noop <= 5 || noop % 200 == 0) {
+                Golems_arsenal.LOGGER.warn(
+                        "[Sanctuary] IDENTITY-ROTATE-NOOP {} (entity kept its uuid; migration skipped) noop={}",
+                        old, noop);
+            }
+            return false;
+        }
+
         // 世界索引：byUuid 和 knownUuids 跟着换。byId 不变，实体对象和 tick 列表不动。
         try {
             replaceWorldIndex(level, golem, old, fresh);
@@ -176,6 +197,10 @@ public final class IdentityGuard {
         migrate(golem, old, fresh);
         markFakeDead(old);
         LAST_ROTATE.put(fresh, now);
+        LAST_ROTATE.put(old, now);   // 旧名也节流：万一上游把 UUID 写回去，不会立刻再换
+        if (LAST_ROTATE.size() > 4096) {
+            LAST_ROTATE.clear();
+        }
         rotated++;
         Golems_arsenal.LOGGER.warn("[Sanctuary] IDENTITY-ROTATED {} -> {} site={} fakeDead={}",
                 old, fresh, site, FAKE_DEAD.size());
@@ -305,6 +330,7 @@ public final class IdentityGuard {
 
     public static String statusLine() {
         return "[sanctuary] identity rotated=" + rotated
+                + " noop=" + noop
                 + " washed=" + washed
                 + " failed=" + failed
                 + " fakeDead=" + FAKE_DEAD.size();
@@ -316,5 +342,6 @@ public final class IdentityGuard {
         rotated = 0;
         washed = 0;
         failed = 0;
+        noop = 0;
     }
 }

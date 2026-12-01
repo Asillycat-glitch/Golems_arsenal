@@ -21,7 +21,6 @@
     "EntityLoadScopeMixin",
     "GuardedEntityDeathScopeMixin",
     "GuardedEntityHealthReadMixin",
-    
     "EntityRemovalGuardMixin",
     "EntityIsRemovedGuardMixin",
     "EntityOnRemovedGuardMixin",
@@ -31,6 +30,7 @@
     "MobInteractGuardMixin",
     "LivingEntityTickFreezeMixin",
     "HealthDataItemSealMixin",
+    "EntityAllyMixin",
     "WitherzillaRemoverGuardMixin",
     "AttributeInstanceGuardMixin",
     "AttributeValueFloorMixin",

@@ -43,7 +43,10 @@ public final class Config {
         props.setProperty("protect_owned_golems", "true");
         props.setProperty("global_ban", "false");
         props.setProperty("patch_object_returns", "false");
-        props.setProperty("verbose", "true");
+        // 2026-11-27: 默认 false。verbose 会为每个被改写的类打一行 `patched ...`，
+        // 一次 JEI 配方注册就是几万行 + 同步 IO，把加载拖成几分钟。
+        // 排查时在 sanctuary-agent.properties 里临时改成 true。
+        props.setProperty("verbose", "false");
         props.setProperty("violations", "sanctuary-violations.jsonl");
         try {
             try (java.io.OutputStream out = Files.newOutputStream(path)) {

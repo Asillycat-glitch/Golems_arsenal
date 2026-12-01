@@ -62,6 +62,41 @@ public final class AgentBridge {
     }
 
     /** 给 {@code /ga guard identity} 用：agent 当前保护/假死计数；没挂返回 off。 */
+    /** 2026-12-01：直写门当前登记了多少个"受保护血格"（诊断用）。 */
+    public static String dataItemCount() {
+        try {
+            Class<?> runtime = Class.forName("sanctuary.agent.GuardRuntime");
+            Object n = runtime.getMethod("protectedDataItemCount").invoke(null);
+            return n instanceof Number num ? String.valueOf(num.intValue()) : "?";
+        } catch (Throwable ignored) {
+            return "agent=off";
+        }
+    }
+
+    /** 2026-12-01：把受保护傀儡的血格 DataItem 登记给 agent 的直写门（只登记 → 只有它会拦）。 */
+    public static void protectDataItem(Object item) {
+        if (item == null) {
+            return;
+        }
+        try {
+            Class<?> runtime = Class.forName("sanctuary.agent.GuardRuntime");
+            runtime.getMethod("protectDataItem", Object.class).invoke(null, item);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 2026-12-01：实体离开世界时注销，避免身份集增长。 */
+    public static void forgetDataItem(Object item) {
+        if (item == null) {
+            return;
+        }
+        try {
+            Class<?> runtime = Class.forName("sanctuary.agent.GuardRuntime");
+            runtime.getMethod("forgetDataItem", Object.class).invoke(null, item);
+        } catch (Throwable ignored) {
+        }
+    }
+
     public static String agentStatusLine() {
         try {
             Class<?> runtime = Class.forName("sanctuary.agent.GuardRuntime");
@@ -72,6 +107,29 @@ public final class AgentBridge {
             return "agentProtected=" + protectedCount + " agentFakeDead=" + fakeCount;
         } catch (Throwable ignored) {
             return "agent=off";
+        }
+    }
+
+    /**
+     * 2026-12-01：native（JNI 表门 / JVMTI 表门）状态。
+     *
+     * <p>来源是 bootstrap 层 {@code GuardRuntime.nativeDiag()} —— agent jar 里的
+     * {@code NativeLoader} 把 DLL 自报的计数推进那里，mod 的 classloader 才读得到。
+     * 若 agent 可见，先触发一次刷新；不可见就显示安装时的快照。</p>
+     */
+    public static String nativeStatusLine() {
+        try {
+            Class<?> loader = Class.forName("sanctuary.agent.NativeLoader");
+            loader.getMethod("publishDiag").invoke(null);
+        } catch (Throwable ignored) {
+            // 正常：mod 的 classloader 看不到 agent jar；用 GuardRuntime 的快照。
+        }
+        try {
+            Class<?> runtime = Class.forName("sanctuary.agent.GuardRuntime");
+            Object value = runtime.getMethod("nativeDiag").invoke(null);
+            return String.valueOf(value);
+        } catch (Throwable ignored) {
+            return "native=off";
         }
     }
 }

@@ -49,6 +49,8 @@ public final class GuardCommand {
         event.getDispatcher().register(Commands.literal("ga")
                 .then(Commands.literal("guard")
                         .requires(source -> source.hasPermission(2))
+                        .then(Commands.literal("diag")
+                                .executes(ctx -> diag(ctx.getSource())))
                         .then(Commands.literal("status")
                                 .executes(ctx -> status(ctx.getSource())))
                         .then(Commands.literal("refresh")
@@ -109,8 +111,6 @@ public final class GuardCommand {
                                                 .executes(ctx -> probe(ctx.getSource(),
                                                         ResourceLocationArgument.getId(ctx, "type"),
                                                         FloatArgumentType.getFloat(ctx, "amount"))))))
-                        .then(Commands.literal("toaru")
-                                .executes(ctx -> toaru(ctx.getSource())))
                         .then(Commands.literal("window")
                                 .executes(ctx -> window(ctx.getSource()))
                                 .then(Commands.literal("on")
@@ -161,6 +161,7 @@ public final class GuardCommand {
                                 .executes(ctx -> disk(ctx.getSource()))
                                 .then(Commands.literal("verify")
                                         .executes(ctx -> diskVerify(ctx.getSource()))))));
+        attachTestbench(event);
     }
 
     private static int exemptSet(CommandSourceStack source, String raw, boolean exempt) {
@@ -193,7 +194,10 @@ public final class GuardCommand {
                         + " " + a_silly_cat.golems_arsenal.guard.sanctuary.ReadShield.statusLine()
                         + " " + a_silly_cat.golems_arsenal.guard.sanctuary.Watchdog.statusLine()
                         + " " + a_silly_cat.golems_arsenal.guard.sanctuary.IndexGuard.statusLine()
-                        + " " + a_silly_cat.golems_arsenal.guard.sanctuary.IdentityGuard.statusLine()), false);
+                        + " " + a_silly_cat.golems_arsenal.guard.sanctuary.IdentityGuard.statusLine()
+                + " " + a_silly_cat.golems_arsenal.guard.sanctuary.FlagGuard.statusLine()
+                + " " + a_silly_cat.golems_arsenal.guard.sanctuary.MotionGuard.statusLine()
+                + " " + a_silly_cat.golems_arsenal.guard.sanctuary.SavedDataGuard.statusLine()), false);
         return 1;
     }
 
@@ -377,30 +381,44 @@ public final class GuardCommand {
     }
 
     /**
-     * toaru 测试刺激：用 FakePlayer（非主人）当施法者，对最近的玩家傀儡走一遍
-     * toaru 自己的 {@code DamageService.strike}。
+     * `/ga guard diag`（2026-12-01 补回）：按本 build 实际拥有的组件输出诊断块。
      *
-     * <p>这样既能绕开它的"不打友军"过滤，又不需要第二个真实玩家。</p>
+     * <p>旧 jar 里这条命令只存在于线上构建，源码从未包含；这里重建，
+     * 缺失的段（native / worldIndex）标 {@code n/a}。</p>
      */
-    private static int toaru(CommandSourceStack source) {
-        ServerPlayer player = source.getPlayer();
-        if (player == null) {
-            source.sendFailure(Component.literal("toaru 测试需要玩家执行"));
-            return 0;
+    private static int diag(CommandSourceStack source) {
+        String text = a_silly_cat.golems_arsenal.guard.sanctuary.Diag.text();
+        for (String raw : text.split("\n")) {
+            final String line = raw;
+            source.sendSuccess(() -> Component.literal(line), false);
         }
-        ServerLevel level = player.serverLevel();
-        List<AbstractGolemEntity> found = level.getEntitiesOfClass(
-                AbstractGolemEntity.class,
-                player.getBoundingBox().inflate(16.0D),
-                golem -> golem.getOwnerUUID() != null);
-        if (found.isEmpty()) {
-            source.sendFailure(Component.literal("toaru: 16 格内没有玩家傀儡"));
-            return 0;
-        }
-        AbstractGolemEntity<?, ?> golem = found.get(0);
-        String result = a_silly_cat.golems_arsenal.guard.sanctuary.ToaruProbe.strike(level, golem);
-        source.sendSuccess(() -> Component.literal("[toaru] " + result), false);
         return 1;
+    }
+
+    /**
+     * 2026-12-01：testbench 挂点。
+     *
+     * <p>正式版（gradlew build）没有 testbench 源集，{@code Class.forName} 直接失败 → 什么都不加；
+     * 测试版（gradlew -Ptestbench build）由 testbench 源集往 guard 节点挂 {@code /ga guard toaru}。
+     * 测试代码永远不进正式 jar。</p>
+     */
+    private static void attachTestbench(net.minecraftforge.event.RegisterCommandsEvent event) {
+        try {
+            Class<?> hook = Class.forName("a_silly_cat.golems_arsenal.testbench.TestbenchCommands");
+            com.mojang.brigadier.tree.CommandNode<CommandSourceStack> ga =
+                    event.getDispatcher().getRoot().getChild("ga");
+            if (ga == null) {
+                return;
+            }
+            com.mojang.brigadier.tree.CommandNode<CommandSourceStack> guard = ga.getChild("guard");
+            if (guard == null) {
+                return;
+            }
+            hook.getMethod("attach", com.mojang.brigadier.tree.CommandNode.class)
+                    .invoke(null, guard);
+        } catch (Throwable ignored) {
+            // 发布版：没有 testbench，正常路径
+        }
     }
 
     private static int auditEnabled(CommandSourceStack source, boolean enabled) {        HealthLedger.setEnabled(enabled);

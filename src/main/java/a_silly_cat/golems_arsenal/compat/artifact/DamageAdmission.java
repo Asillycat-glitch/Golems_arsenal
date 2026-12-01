@@ -314,12 +314,44 @@ public final class DamageAdmission {
             SynchedEntityData data = entity.getEntityData();
             Object item = healthDataItem(data, accessor);
             if (item != null && writeItemValue(item, value)) {
+                markDirtyIfClientStale(entity, data, value);
                 return true;
             }
             SanctuaryScopes.runInternal(() -> data.set(accessor, value));
             return true;
         } catch (Throwable ignored) {
             return false;
+        }
+    }
+
+    /**
+     * 客户端"已经看到的值"。
+     *
+     * <p>2026-11-30：写 {@code DataItem.value} 不会让 {@code SynchedEntityData#packDirty()} 返回内容——
+     * 它先看自身的 {@code dirty}（{@code f_135348_}）。之前只置了 {@code item.dirty}，
+     * 结果服务端修好了、客户端永远是 0（血条 0、死亡动画照播），这是纯自伤的不同步。</p>
+     *
+     * <p>这里按"客户端已知值"做节流：只有要把客户端从 A 改成 B 时才标脏。
+     * 即使写入口每一 tick 都被对手清零、我们也每一 tick 修回来，只要客户端已经是 B，
+     * 就不会重复发包（否则稳态下是 20 包/秒/实体）。</p>
+     */
+    private static final Map<java.util.UUID, Float> CLIENT_KNOWN_HEALTH =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static void markDirtyIfClientStale(LivingEntity entity, SynchedEntityData data, float value) {
+        try {
+            java.util.UUID id = entity.getUUID();
+            Float known = CLIENT_KNOWN_HEALTH.get(id);
+            if (known != null && Float.floatToIntBits(known) == Float.floatToIntBits(value)) {
+                return;
+            }
+            if (synchedDirtyField == null) {
+                synchedDirtyField = ObfuscationReflectionHelper.findField(SynchedEntityData.class, "f_135348_");
+                synchedDirtyField.setAccessible(true);
+            }
+            synchedDirtyField.setBoolean(data, true);
+            CLIENT_KNOWN_HEALTH.put(id, value);
+        } catch (Throwable ignored) {
         }
     }
 
@@ -388,6 +420,27 @@ public final class DamageAdmission {
     public static boolean isHealthAccessor(EntityDataAccessor<?> key) {
         EntityDataAccessor<Float> health = healthAccessor();
         return key != null && health != null && key.getId() == health.getId();
+    }
+
+    /**
+     * 2026-12-01：受保护傀儡的 {@code DATA_HEALTH} {@code DataItem} 实例。
+     *
+     * <p>给 agent 的"直写门"登记用：{@code DataItem} 没有反向指针，只能由 mod 侧
+     * 把"这个实例属于谁"推过去。非受保护实体返回 null（不登记 → 不拦）。</p>
+     */
+    public static Object healthItemOf(LivingEntity entity) {
+        try {
+            if (entity == null || !isProtected(entity)) {
+                return null;
+            }
+            EntityDataAccessor<Float> accessor = healthAccessor();
+            if (accessor == null) {
+                return null;
+            }
+            return healthDataItem(entity.getEntityData(), accessor);
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     // ------------------------------------------------------------------ D3：DataItem 字段级封条
@@ -541,6 +594,10 @@ public final class DamageAdmission {
         Long allow = LAST_ALLOW_LOG.remove(old);
         if (allow != null) {
             LAST_ALLOW_LOG.put(fresh, allow);
+        }
+        Float known = CLIENT_KNOWN_HEALTH.remove(old);
+        if (known != null) {
+            CLIENT_KNOWN_HEALTH.put(fresh, known);
         }
     }
 
