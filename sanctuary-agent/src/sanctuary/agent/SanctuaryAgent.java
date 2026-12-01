@@ -68,6 +68,7 @@ instrumentation = inst;
         GuardRuntime.init(props);
         // 2026-12-01：字段偏移不在这里解析 —— agent 线程的 loader 看不到 MC。
         // 改在 SanctuaryTransformer.transform 的 retransform 轮次里，用 classBeingRedefined 解析。
+        scrubber = new Scrubber(inst, 2000);
         scrubber.start();
         GuardRuntime.log("[SanctuaryAgent] scrubber started");
         boolean patchObjects = "true".equalsIgnoreCase(

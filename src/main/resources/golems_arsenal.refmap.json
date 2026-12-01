@@ -100,7 +100,7 @@
       "detectEquipmentUpdates": "Lnet/minecraft/world/entity/LivingEntity;m_21315_()V"
     },
     "a_silly_cat/golems_arsenal/mixin/EntityAllyMixin": {
-      "isAlliedTo": "m_7307_(Lnet/minecraft/world/entity/Entity;)Z"
+      "isAlliedTo": "Ldev/xkmc/modulargolems/content/entity/common/AbstractGolemEntity;m_7307_(Lnet/minecraft/world/entity/Entity;)Z"
     }
   }
 }

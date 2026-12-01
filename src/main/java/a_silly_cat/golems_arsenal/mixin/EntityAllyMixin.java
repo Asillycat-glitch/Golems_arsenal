@@ -16,15 +16,16 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  * 凡是以 {@code Entity#isAlliedTo} 作为"能不能把它当目标"依据的第三方逻辑，
  * 都会自动得到 false，于是"选目标"这一步走不到我们身上。</p>
  *
- * <p><b>为什么挂在 {@link Entity} 上</b>：{@code isAlliedTo} 声明在 {@code Entity}，
- * {@code GuardedEntity} 只是继承。Mixin 的 {@code @Inject} 只在<b>目标类自身</b>找方法，
- * 不会往父类回溯 —— 2026-12-01 两次启动崩溃都是这个原因
- * （先写成 {@code @Mixin(GuardedEntity)} 就报 "could not find any targets"）。
- * 所以这里把注入点放在声明类上，再用 {@code instanceof} + 受保护判定把影响面收窄。</p>
+ * <p><b>2026-12-01 修正（关键）</b>：注入点必须在<b>运行时真正被调用的那个类</b>上。
+ * {@code isAlliedTo} 声明在 {@code Entity}，但 {@code AbstractGolemEntity} <b>覆写了它</b>
+ * （{@code m_7307_}），所以 {@code target.isAlliedTo(caster)} 是虚分派到子类，
+ * 注在 {@code Entity} 上的 HEAD 根本不会执行 —— 实测 toaru 的 {@code strike}
+ * 仍然是 {@code INCOMPLETE}（没被拒）。现在改成注在声明覆写的
+ * {@link AbstractGolemEntity} 上，refmap 同步改到该 owner。</p>
  *
  * <p>熔断：{@code -Dsanctuary.allyjudge=false}。</p>
  */
-@Mixin(Entity.class)
+@Mixin(AbstractGolemEntity.class)
 public abstract class EntityAllyMixin {
 
     private static final boolean ENABLED =
@@ -36,8 +37,8 @@ public abstract class EntityAllyMixin {
             return;
         }
         try {
-            if ((Object) this instanceof AbstractGolemEntity<?, ?> golem
-                    && Sanctuary.protectedGolem(golem)) {
+            AbstractGolemEntity<?, ?> golem = (AbstractGolemEntity<?, ?>) (Object) this;
+            if (Sanctuary.protectedGolem(golem)) {
                 cir.setReturnValue(true);
             }
         } catch (Throwable ignored) {
