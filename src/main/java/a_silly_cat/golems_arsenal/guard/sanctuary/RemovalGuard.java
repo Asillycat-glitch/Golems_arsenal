@@ -509,6 +509,28 @@ public final class RemovalGuard {
         return entity != null && rawRemovalReason(entity) != null;
     }
 
+    /**
+     * 2026-12-01：半移除判定 —— 字段已经是 removed，但世界索引里已经找不到它。
+     *
+     * <p>这是"section manager 已经销毁、我们还在 onRemovedFromWorld 拦"的那种状态。
+     * 在这种状态上继续拦，只会让 section manager 每 tick 重试销毁（21:19 的卡死现场），
+     * 正确的做法是放行这次完成移除，交给 Anchor 用快照重建。</p>
+     */
+    public static boolean halfRemoved(Entity entity) {
+        if (entity == null || !rawIsRemoved(entity)) {
+            return false;
+        }
+        try {
+            if (!(entity.level() instanceof net.minecraft.server.level.ServerLevel level)) {
+                return false;
+            }
+            return level.getEntity(entity.getUUID()) != entity
+                    && level.getEntity(entity.getId()) != entity;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private static void log(AbstractGolemEntity<?, ?> golem, String action, Entity.RemovalReason reason) {
         // 时间源用游戏时间：canUpdate=false 会冻住 tickCount，节流会变成"永久只打一行"。
         long now = golem.level().getGameTime();

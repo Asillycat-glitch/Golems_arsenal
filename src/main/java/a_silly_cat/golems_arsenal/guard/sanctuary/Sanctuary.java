@@ -405,6 +405,11 @@ public final class Sanctuary {
             if (RemovalGuard.isAllowedLifecycle(golem)) {
                 return false;
             }
+        // 2026-12-01：已经 removed 且不在索引里 = 半移除。继续拦会让 section manager
+        // 每 tick 重试销毁（21:19 卡死现场）；放行这一次，Anchor 用快照重建。
+        if (RemovalGuard.halfRemoved(golem)) {
+            return false;
+        }
             Golems_arsenal.LOGGER.info("[Sanctuary] blocked site={} uuid={} owner={}",
                     site, golem.getUUID(), golem.getOwnerUUID());
             return true;
