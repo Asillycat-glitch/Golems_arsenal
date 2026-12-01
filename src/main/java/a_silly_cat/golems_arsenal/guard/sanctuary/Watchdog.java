@@ -148,6 +148,16 @@ public final class Watchdog {
 
     private static void check(AbstractGolemEntity<?, ?> golem) {
         UUID id = golem.getUUID();
+        // 2026-12-02：注册可能因为"进世界时还没读到配置/还没 owner"而漏掉。
+        // 这里每 tick 幂等补登记，否则字段门没有目标对象（纯净包那一局 dataitem=0，
+        // 血量被直写 0，只能每 tick 修）。
+        try {
+            if (Sanctuary.protectedGolem(golem)) {
+                AgentBridge.protectDataItem(
+                        a_silly_cat.golems_arsenal.compat.artifact.DamageAdmission.healthItemOfRaw(golem));
+            }
+        } catch (Throwable ignored) {
+        }
         if (HealthLedger.observedDeath(golem)) {
             Golems_arsenal.LOGGER.warn("[Sanctuary] watchdog_dropped uuid={} observedDeath=true ledger={}",
                     id, HealthLedger.expectedOf(golem));
