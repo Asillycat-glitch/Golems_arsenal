@@ -263,9 +263,14 @@ public final class SelfGuard {
                 return;
             }
             REPAIRING.set(Boolean.TRUE);
+            // C1（2026-12-01）：表门现在会拦"非 trusted 的守卫类 retransform"，
+            // 包括我们自己这条修复路径。这里必须进 trust 作用域，否则自愈会被静默拒绝
+            // （restored 永远不涨，dirty 永远清不掉）。
+            GuardRuntime.trustEnter();
             try {
                 inst.retransformClasses(type);
             } finally {
+                GuardRuntime.trustExit();
                 REPAIRING.set(Boolean.FALSE);
             }
         } catch (Throwable t) {
