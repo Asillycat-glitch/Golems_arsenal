@@ -242,9 +242,14 @@ public final class Scrubber implements Runnable {
                     continue;
                 }
                 boolean isMap = Map.class.isAssignableFrom(field.getType());
-                removedHere += isMap
-                        ? scrubMap((Map<?, ?>) value, ids)
-                        : scrubCollection((Collection<?>) value, ids);
+                if (value instanceof Object[] array) {
+                    removedHere += scrubArray(array, ids);
+                } else {
+                    removedHere += isMap
+                            ? scrubMap((Map<?, ?>) value, ids)
+                            : (value instanceof Collection<?> collection
+                                ? scrubCollection(collection, ids) : 0);
+                }
             } catch (Throwable ignored) {
             }
         }
@@ -273,8 +278,10 @@ public final class Scrubber implements Runnable {
                     continue;
                 }
                 Class<?> type = field.getType();
+                boolean arrayOfObjects = type.isArray() && !type.getComponentType().isPrimitive();
                 if (!Map.class.isAssignableFrom(type)
-                        && !Collection.class.isAssignableFrom(type)) {
+                        && !Collection.class.isAssignableFrom(type)
+                        && !arrayOfObjects) {
                     continue;
                 }
                 try {
@@ -348,8 +355,22 @@ public final class Scrubber implements Runnable {
 
     /** 这个 key/value 是不是"我们保护的实体"。只看 UUID 与 getUUID()，不认类型名。 */
     private boolean matches(Object candidate, Set<UUID> ids) {
-        if (candidate == null) {
+        return matches(candidate, ids, 0);
+    }
+
+    /**
+     * M9（2026-12-01）：弱引用/软引用先解包。
+     *
+     * <p>{@code WeakIdentitySet.Key}、{@code TerminalAuthority.Key}、{@code WeakReference<Entity>}
+     * 这些都是 {@link java.lang.ref.Reference}，直接看引用对象本身永远匹配不上；
+     * 之前 {@code Scrubber} 只认"Map/Collection 里直接放 UUID"，所以这四类容器全漏。</p>
+     */
+    private boolean matches(Object candidate, Set<UUID> ids, int depth) {
+        if (candidate == null || depth > 2) {
             return false;
+        }
+        if (candidate instanceof java.lang.ref.Reference<?> ref) {
+            return matches(ref.get(), ids, depth + 1);
         }
         if (candidate instanceof UUID id) {
             return ids.contains(id);
@@ -369,5 +390,20 @@ public final class Scrubber implements Runnable {
         } catch (Throwable ignored) {
             return false;
         }
+    }
+
+    /** M9：对象数组（WeakReference[]、Boolean[] 之类）直接把命中槽位置空。 */
+    private int scrubArray(Object[] array, Set<UUID> ids) {
+        int n = 0;
+        try {
+            for (int i = 0; i < array.length; i++) {
+                if (matches(array[i], ids)) {
+                    array[i] = null;
+                    n++;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return n;
     }
 }

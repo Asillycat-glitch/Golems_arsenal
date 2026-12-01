@@ -185,3 +185,162 @@ Java_sanctuary_agent_NativeLoader_jvmtiProbe(JNIEnv* env, jclass cls) {
     if (caps.can_generate_field_modification_events) bits |= 4;
     return bits;
 }
+
+/* ---- C4（2026-12-01）：受保护 UUID 金库 ----
+ *
+ * 为什么需要：判据状态（谁受保护）不能只放在 Java 集合里 —— 对手一个
+ * CallVoidMethod(Set#clear) / Unsafe 写就能清空，而所有门都问这一句。
+ * 这里做一份 native 副本：双缓冲 + FNV 校验；主副本被改过就用影子恢复。
+ * 只存 UUID，不存实体；Java 侧只当缓存。
+ */
+#define UUID_VAULT_CAP 4096
+
+typedef struct {
+    unsigned long long hi;
+    unsigned long long lo;
+} uuid_pair;
+
+static uuid_pair g_uv_a[UUID_VAULT_CAP];
+static uuid_pair g_uv_b[UUID_VAULT_CAP];
+static int g_uv_n = 0;
+static unsigned long long g_uv_hash = 0;
+static LONG g_uv_tamper = 0;
+
+static unsigned long long uv_hash(const uuid_pair* p, int n) {
+    unsigned long long h = 1469598103934665603ULL;
+    const unsigned char* b = (const unsigned char*) p;
+    size_t len = (size_t) n * sizeof(uuid_pair);
+    for (size_t i = 0; i < len; i++) {
+        h ^= (unsigned long long) b[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+static int uv_find(unsigned long long hi, unsigned long long lo) {
+    for (int i = 0; i < g_uv_n; i++) {
+        if (g_uv_a[i].hi == hi && g_uv_a[i].lo == lo) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static void uv_sync(void) {
+    if (g_uv_n > 0) {
+        memcpy(g_uv_b, g_uv_a, (size_t) g_uv_n * sizeof(uuid_pair));
+    }
+    g_uv_hash = uv_hash(g_uv_a, g_uv_n);
+}
+
+/** 读之前先校验：主副本被改过就用影子恢复（只记录，不阻止写）。 */
+static void uv_verify(void) {
+    if (g_uv_hash != uv_hash(g_uv_a, g_uv_n)) {
+        InterlockedIncrement(&g_uv_tamper);
+        if (g_uv_n > 0) {
+            memcpy(g_uv_a, g_uv_b, (size_t) g_uv_n * sizeof(uuid_pair));
+        }
+        g_uv_hash = uv_hash(g_uv_a, g_uv_n);
+    }
+}
+
+static int uv_put(unsigned long long hi, unsigned long long lo) {
+    uv_verify();
+    if (uv_find(hi, lo) >= 0) {
+        return 1;
+    }
+    if (g_uv_n >= UUID_VAULT_CAP) {
+        return 0;
+    }
+    g_uv_a[g_uv_n].hi = hi;
+    g_uv_a[g_uv_n].lo = lo;
+    g_uv_n++;
+    uv_sync();
+    return 1;
+}
+
+static int uv_has(unsigned long long hi, unsigned long long lo) {
+    uv_verify();
+    return uv_find(hi, lo) >= 0 ? 1 : 0;
+}
+
+static int uv_forget(unsigned long long hi, unsigned long long lo) {
+    uv_verify();
+    int i = uv_find(hi, lo);
+    if (i < 0) {
+        return 0;
+    }
+    g_uv_a[i] = g_uv_a[g_uv_n - 1];
+    g_uv_n--;
+    uv_sync();
+    return 1;
+}
+
+static int uv_selftest(void) {
+    unsigned long long hi = 0x1122334455667788ULL;
+    unsigned long long lo = 0x99AABBCCDDEEFF00ULL;
+    if (!uv_put(hi, lo)) {
+        return -1;
+    }
+    if (!uv_has(hi, lo)) {
+        return -2;
+    }
+    /* 模拟篡改：直接改主副本；校验和必须能发现，然后用影子恢复 */
+    if (g_uv_n > 0) {
+        g_uv_a[0].hi ^= 0xFFFFFFFFFFFFFFFFULL;
+    }
+    if (g_uv_hash == uv_hash(g_uv_a, g_uv_n)) {
+        return -4;
+    }
+    uv_verify();
+    if (!uv_has(hi, lo)) {
+        return -3;
+    }
+    if (!uv_forget(hi, lo)) {
+        return -5;
+    }
+    return 1;
+}
+
+__declspec(dllexport) jint JNICALL
+Java_sanctuary_agent_NativeLoader_vaultPutUuid(JNIEnv* env, jclass cls, jlong hi, jlong lo) {
+    (void) env;
+    (void) cls;
+    return uv_put((unsigned long long) hi, (unsigned long long) lo);
+}
+
+__declspec(dllexport) jint JNICALL
+Java_sanctuary_agent_NativeLoader_vaultHasUuid(JNIEnv* env, jclass cls, jlong hi, jlong lo) {
+    (void) env;
+    (void) cls;
+    return uv_has((unsigned long long) hi, (unsigned long long) lo);
+}
+
+__declspec(dllexport) jint JNICALL
+Java_sanctuary_agent_NativeLoader_vaultForgetUuid(JNIEnv* env, jclass cls, jlong hi, jlong lo) {
+    (void) env;
+    (void) cls;
+    return uv_forget((unsigned long long) hi, (unsigned long long) lo);
+}
+
+__declspec(dllexport) jint JNICALL
+Java_sanctuary_agent_NativeLoader_vaultUuidCount(JNIEnv* env, jclass cls) {
+    (void) env;
+    (void) cls;
+    uv_verify();
+    return (jint) g_uv_n;
+}
+
+__declspec(dllexport) jint JNICALL
+Java_sanctuary_agent_NativeLoader_vaultUuidTamper(JNIEnv* env, jclass cls) {
+    (void) env;
+    (void) cls;
+    return (jint) g_uv_tamper;
+}
+
+__declspec(dllexport) jint JNICALL
+Java_sanctuary_agent_NativeLoader_vaultUuidSelfTest(JNIEnv* env, jclass cls) {
+    (void) env;
+    (void) cls;
+    return (jint) uv_selftest();
+}

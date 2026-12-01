@@ -285,8 +285,11 @@ public final class GuardRuntime {
             java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     public static void protect(java.util.UUID id) {
-        if (id != null && PROTECTED.add(id)) {
-            log("[SanctuaryAgent] protecting uuid=" + id + " (total=" + PROTECTED.size() + ")");
+        if (id != null) {
+            vaultPut(id);
+            if (PROTECTED.add(id)) {
+                log("[SanctuaryAgent] protecting uuid=" + id + " (total=" + PROTECTED.size() + ")");
+            }
         }
     }
 
@@ -294,7 +297,95 @@ public final class GuardRuntime {
         if (id != null) {
             PROTECTED.remove(id);
             SEALED_HEALTH.remove(id);
+            vaultForget(id);
         }
+    }
+
+    // ---- C4（2026-12-01）：native UUID 金库 ----
+    //
+    // 判据状态不能只放在 Java 集合里：对手一个 CallVoidMethod(Set#clear) 就能清空，
+    // 而所有门都问"它受不受保护"。这里由 NativeLoader 注册一份 native 副本，
+    // Java 集合降级为缓存；读的时候 native 有而 Java 没有 → 自愈并计数。
+    public interface UuidVault {
+        boolean has(java.util.UUID id);
+
+        void put(java.util.UUID id);
+
+        void forget(java.util.UUID id);
+
+        int count();
+    }
+
+    private static volatile UuidVault UUID_VAULT;
+    private static final java.util.concurrent.atomic.AtomicLong VAULT_RECOVERED =
+            new java.util.concurrent.atomic.AtomicLong();
+
+    public static void setUuidVault(UuidVault vault) {
+        UUID_VAULT = vault;
+    }
+
+    private static boolean vaultHas(java.util.UUID id) {
+        UuidVault vault = UUID_VAULT;
+        if (vault == null || id == null) {
+            return false;
+        }
+        try {
+            return vault.has(id);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static void vaultPut(java.util.UUID id) {
+        UuidVault vault = UUID_VAULT;
+        if (vault == null || id == null) {
+            return;
+        }
+        try {
+            vault.put(id);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void vaultForget(java.util.UUID id) {
+        UuidVault vault = UUID_VAULT;
+        if (vault == null || id == null) {
+            return;
+        }
+        try {
+            vault.forget(id);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 所有门统一走这里：Java 缓存 + native 金库（native 命中即自愈缓存）。 */
+    private static boolean isProtectedId(java.util.UUID id) {
+        if (id == null) {
+            return false;
+        }
+        if (PROTECTED.contains(id)) {
+            return true;
+        }
+        if (vaultHas(id)) {
+            PROTECTED.add(id);
+            long n = VAULT_RECOVERED.incrementAndGet();
+            if (verbose && n <= 20) {
+                log("[SanctuaryAgent] VAULT-RECOVERED uuid=" + id + " n=" + n);
+            }
+            return true;
+        }
+        return false;
+    }
+
+    public static String vaultStatusLine() {
+        UuidVault vault = UUID_VAULT;
+        int count;
+        try {
+            count = vault == null ? -1 : vault.count();
+        } catch (Throwable t) {
+            count = -2;
+        }
+        return "vault{uuids=" + count + " recovered=" + VAULT_RECOVERED.get() + "}";
     }
 
     /**
@@ -307,9 +398,11 @@ public final class GuardRuntime {
             return;
         }
         PROTECTED.remove(old);
+        vaultForget(old);
         // 即使旧 UUID 没在表里（例如 attach 前轮换），新 UUID 也必须进表：
         // 这个调用只由 mod 的 IdentityGuard 对受保护傀儡发起。
         PROTECTED.add(fresh);
+        vaultPut(fresh);
         EXEMPT.remove(old);
         EXEMPT.add(fresh);
         // 旧名字进入假死名单：即使以后某个生成路径还带着旧 UUID，也不会被当成新实体。
@@ -372,7 +465,7 @@ public final class GuardRuntime {
         REFLECT_GUARD.set(true);
         try {
             java.util.UUID id = uuidOfGate(target);
-            if (id != null && PROTECTED.contains(id)) {
+            if (id != null && isProtectedId(id)) {
                 REFLECT_DENIED.incrementAndGet();
                 log("[SanctuaryAgent] REFLECT-DENIED " + method.getDeclaringClass().getSimpleName()
                         + "#" + method.getName() + " uuid=" + id);
@@ -403,7 +496,7 @@ public final class GuardRuntime {
         REFLECT_GUARD.set(true);
         try {
             java.util.UUID id = uuidOfGate(target);
-            if (id != null && PROTECTED.contains(id)) {
+            if (id != null && isProtectedId(id)) {
                 FIELD_DENIED.incrementAndGet();
                 log("[SanctuaryAgent] FIELD-DENIED " + field.getDeclaringClass().getSimpleName()
                         + "#" + field.getName() + " uuid=" + id);
@@ -1331,13 +1424,13 @@ public final class GuardRuntime {
         }
         java.util.UUID uuid = uuidOf(target);
         if (uuid != null) {
-            return PROTECTED.contains(uuid);
+            return isProtectedId(uuid);
         }
         Object id = invoke(target, "getUUID");
         if (id == null) {
             id = invoke(target, "m_20148_");
         }
-        return id instanceof java.util.UUID u && PROTECTED.contains(u);
+        return id instanceof java.util.UUID u && isProtectedId(u);
     }
 
     private static java.lang.reflect.Field field(String site, Class<?> start) throws Exception {
@@ -1471,7 +1564,7 @@ public final class GuardRuntime {
     private static boolean isProtectedEntity(Object target) {
         try {
             Object id = fieldOf(target, new String[]{"f_19820_", "uuid"});
-            return id instanceof java.util.UUID uuid && PROTECTED.contains(uuid);
+            return id instanceof java.util.UUID uuid && isProtectedId(uuid);
         } catch (Throwable t) {
             return false;
         }
@@ -2141,7 +2234,7 @@ public final class GuardRuntime {
             return false;
         }
         java.util.UUID uuid = uuidOf(entity);
-        return uuid != null && PROTECTED.contains(uuid);
+        return uuid != null && isProtectedId(uuid);
     }
 
     /**
@@ -2156,7 +2249,7 @@ public final class GuardRuntime {
             return false;
         }
         java.util.UUID uuid = uuidOf(entity);
-        if (uuid != null && PROTECTED.contains(uuid)) {
+        if (uuid != null && isProtectedId(uuid)) {
             return true;
         }
         // 兜底：身份轮换 / attach 时序会让 PROTECTED 和实体当前 UUID 短暂对不上。
@@ -2654,7 +2747,7 @@ public final class GuardRuntime {
             return false;
         }
         if (value instanceof java.util.UUID uuid) {
-            return PROTECTED.contains(uuid);
+            return isProtectedId(uuid);
         }
         try {
             return isProtectedEntity(value);
@@ -2817,7 +2910,7 @@ public final class GuardRuntime {
             return false;
         }
         if (key instanceof java.util.UUID uuid) {
-            return PROTECTED.contains(uuid);
+            return isProtectedId(uuid);
         }
         if (key instanceof Integer id) {
             return isProtectedId(id);

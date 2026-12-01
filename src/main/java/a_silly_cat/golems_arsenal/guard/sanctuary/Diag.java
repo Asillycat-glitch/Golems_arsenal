@@ -42,6 +42,7 @@ public final class Diag {
         row(sb, "jvmtiDenied", jvmtiDenied());
         row(sb, "jvmtiSites", jvmtiSites());
         row(sb, "selfGuard", selfGuardStatus());
+        row(sb, "uuidVault", uuidVault());
         row(sb, "clientRoster", a_silly_cat.golems_arsenal.guard.client.ClientAuthority.statusLine());
         row(sb, "worldIndex", "n/a (WorldIndexGuard 未回填)");
         return sb.toString();
@@ -78,6 +79,17 @@ public final class Diag {
         try {
             Class<?> runtime = Class.forName("sanctuary.agent.GuardRuntime");
             Object value = runtime.getMethod("selfGuardStatus").invoke(null);
+            return value == null ? "?" : String.valueOf(value);
+        } catch (Throwable ignored) {
+            return "agent=off";
+        }
+    }
+
+    /** C4：native UUID 金库（uuids / recovered）。 */
+    private static String uuidVault() {
+        try {
+            Class<?> runtime = Class.forName("sanctuary.agent.GuardRuntime");
+            Object value = runtime.getMethod("vaultStatusLine").invoke(null);
             return value == null ? "?" : String.valueOf(value);
         } catch (Throwable ignored) {
             return "agent=off";

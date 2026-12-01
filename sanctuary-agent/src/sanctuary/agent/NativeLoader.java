@@ -44,6 +44,11 @@ public final class NativeLoader {
             }
             System.load(dll.toAbsolutePath().toString());
             loaded = true;
+            // C4：先挂金库门面，之后 mod 侧 protect()/forget() 才会同时写 native。
+            try {
+                GuardRuntime.setUuidVault(UUID_VAULT);
+            } catch (Throwable ignored) {
+            }
             // JNI 绑定的是本类的 native 方法；装表在 DLL 里做。
             // 2026-11-30: 真的调用 install()。JNI 表门（SetObjectField/SetFloatField/SetDoubleField）
             // 早就写在 DLL 里了，但这里一直是 code = -1 / installed = false，等于从来没上线过 ——
@@ -106,6 +111,19 @@ public final class NativeLoader {
     private static native int vaultInit();
     private static native int vaultSelfTest();
     private static native int vaultTamper();
+
+    // ---- C4：受保护 UUID 金库（2026-12-01）----
+    private static native int vaultPutUuid(long hi, long lo);
+
+    private static native int vaultHasUuid(long hi, long lo);
+
+    private static native int vaultForgetUuid(long hi, long lo);
+
+    private static native int vaultUuidCount();
+
+    private static native int vaultUuidTamper();
+
+    private static native int vaultUuidSelfTest();
 
     /** JVMTI 能力探针：bit0=redefine, bit1=retransform, bit2=field watch. */
     private static native int jvmtiProbe();
@@ -191,6 +209,80 @@ public final class NativeLoader {
                     + " tampered=" + tableTampered + "}";
         } catch (Throwable t) {
             return "tables=?";
+        }
+    }
+
+    /**
+     * C4：native 侧 UUID 金库的 Java 门面。
+     *
+     * <p>由 GuardRuntime 在 protect/forget/isProtected 时调用；Java 集合只是缓存，
+     * native 里那份才是"对手清空 Java 集合之后还能回答"的权威。</p>
+     */
+    private static final GuardRuntime.UuidVault UUID_VAULT = new GuardRuntime.UuidVault() {
+        @Override
+        public boolean has(java.util.UUID id) {
+            if (!loaded || id == null) {
+                return false;
+            }
+            try {
+                return vaultHasUuid(id.getMostSignificantBits(), id.getLeastSignificantBits()) == 1;
+            } catch (Throwable t) {
+                return false;
+            }
+        }
+
+        @Override
+        public void put(java.util.UUID id) {
+            if (!loaded || id == null) {
+                return;
+            }
+            try {
+                vaultPutUuid(id.getMostSignificantBits(), id.getLeastSignificantBits());
+            } catch (Throwable ignored) {
+            }
+        }
+
+        @Override
+        public void forget(java.util.UUID id) {
+            if (!loaded || id == null) {
+                return;
+            }
+            try {
+                vaultForgetUuid(id.getMostSignificantBits(), id.getLeastSignificantBits());
+            } catch (Throwable ignored) {
+            }
+        }
+
+        @Override
+        public int count() {
+            if (!loaded) {
+                return -1;
+            }
+            try {
+                return vaultUuidCount();
+            } catch (Throwable t) {
+                return -2;
+            }
+        }
+    };
+
+    public static GuardRuntime.UuidVault uuidVault() {
+        return UUID_VAULT;
+    }
+
+    public static int uuidVaultTamperCount() {
+        try {
+            return loaded ? vaultUuidTamper() : -1;
+        } catch (Throwable t) {
+            return -2;
+        }
+    }
+
+    public static int uuidVaultSelfTest() {
+        try {
+            return loaded ? vaultUuidSelfTest() : -1;
+        } catch (Throwable t) {
+            return -2;
         }
     }
 

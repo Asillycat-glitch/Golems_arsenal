@@ -101,7 +101,21 @@ public final class HookTest {
                 repaired == 1 && NativeLoader.jniTableIntact() == 1,
                 "repaired=" + repaired + " jni=" + NativeLoader.jniTableIntact());
 
-        // ---- 4) 诊断串 ----
+        // ---- 4) C4：UUID 金库（双副本 + 校验和）----
+        long hi = 0x0123456789ABCDEFL;
+        long lo = 0x1122334455667788L;
+        check("C4: 写入后命中",
+                NativeLoader.vaultPutUuid(hi, lo) == 1 && NativeLoader.vaultHasUuid(hi, lo) == 1,
+                "count=" + NativeLoader.vaultUuidCount());
+        check("C4: 自检（篡改检测 + 影子恢复）", NativeLoader.vaultUuidSelfTest() == 1,
+                "selftest=" + NativeLoader.vaultUuidSelfTest());
+        check("C4: 删除后不再命中",
+                NativeLoader.vaultForgetUuid(hi, lo) == 1 && NativeLoader.vaultHasUuid(hi, lo) == 0,
+                "count=" + NativeLoader.vaultUuidCount());
+        check("C4: 篡改计数可读", NativeLoader.vaultUuidTamper() >= 1,
+                "tamper=" + NativeLoader.vaultUuidTamper());
+
+        // ---- 5) 诊断串 ----
         String diag = NativeLoader.diag();
         System.out.println("[test] diag: " + diag);
         check("diag 非空", diag != null && !diag.isEmpty(), "diag=" + diag);

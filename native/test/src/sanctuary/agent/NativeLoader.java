@@ -43,5 +43,18 @@ public final class NativeLoader {
 
     public static native int vaultTamper();
 
+    // C4：UUID 金库
+    public static native int vaultPutUuid(long hi, long lo);
+
+    public static native int vaultHasUuid(long hi, long lo);
+
+    public static native int vaultForgetUuid(long hi, long lo);
+
+    public static native int vaultUuidCount();
+
+    public static native int vaultUuidTamper();
+
+    public static native int vaultUuidSelfTest();
+
     public static native int jvmtiProbe();
 }
