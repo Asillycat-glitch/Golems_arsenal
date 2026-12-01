@@ -103,7 +103,27 @@ public final class GuardRuntime {
         if (logOut != null) {
             logOut.println(message);
             flushIfDue();
+            // 2026-12-01：诊断类关键行立即落盘。21:19 卡死时日志停在缓冲里，
+            // 结果最需要证据的那一局什么都没留下。
+            if (isCriticalLine(message)) {
+                try {
+                    logOut.flush();
+                } catch (Throwable ignored) {
+                }
+            }
         }
+    }
+
+    private static boolean isCriticalLine(String message) {
+        return message.contains("DATAITEM")
+                || message.contains("STUB-")
+                || message.contains("bootstrap stub")
+                || message.contains("TABLE-TAMPERED")
+                || message.contains("VAULT-")
+                || message.contains("GATE")
+                || message.contains("DENIED")
+                || message.contains("SELF-")
+                || message.contains("QUARANTINE");
     }
 
     /**
@@ -2689,7 +2709,7 @@ public final class GuardRuntime {
 
     /** DataItem 没有反向指针；由 mod 在注册/对账时把受保护傀儡的 DATA_HEALTH 项推过来。 */
     private static final java.util.Set<Object> PROTECTED_DATA_ITEMS =
-            java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
+            java.util.Collections.synchronizedSet(java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>()));
 
     public static void protectDataItem(Object item) {
         if (item != null) {
@@ -2748,6 +2768,49 @@ public final class GuardRuntime {
 
     public static long dataItemDenied() {
         return dataItemDenied;
+    }
+
+    // ---- 卡死取证（2026-12-01） ----
+    //
+    // 21:19 那一局"卡死"没留下任何线程栈：agent 日志被缓冲、游戏也没崩到 hs_err。
+    // 这里让 mod 每 tick 打一次心跳；watchdog 线程发现超过 10 秒没有心跳，
+    // 就把所有线程栈写进 agent 日志（立即 flush），下次卡死至少有现场。
+    private static volatile long LAST_SERVER_TICK = 0L;
+    private static volatile long STALL_DUMPS = 0L;
+
+    public static void noteServerTick() {
+        LAST_SERVER_TICK = System.currentTimeMillis();
+    }
+
+    public static long lastServerTick() {
+        return LAST_SERVER_TICK;
+    }
+
+    public static long stallDumps() {
+        return STALL_DUMPS;
+    }
+
+    /** 把当前所有线程栈写进日志；调用方负责限流。 */
+    public static void dumpAllThreads(String reason) {
+        STALL_DUMPS++;
+        log("[SanctuaryAgent] STALL-DUMP #" + STALL_DUMPS + " reason=" + reason
+                + " lastTickAgeMs=" + (LAST_SERVER_TICK == 0 ? -1 : System.currentTimeMillis() - LAST_SERVER_TICK));
+        try {
+            java.util.Map<Thread, StackTraceElement[]> traces = Thread.getAllStackTraces();
+            for (java.util.Map.Entry<Thread, StackTraceElement[]> e : traces.entrySet()) {
+                Thread t = e.getKey();
+                StringBuilder sb = new StringBuilder();
+                sb.append("[SanctuaryAgent] STALL-THREAD \"").append(t.getName())
+                        .append("\" state=").append(t.getState())
+                        .append(" daemon=").append(t.isDaemon());
+                log(sb.toString());
+                for (StackTraceElement frame : e.getValue()) {
+                    log("[SanctuaryAgent]     at " + frame);
+                }
+            }
+        } catch (Throwable t) {
+            log("[SanctuaryAgent] STALL-DUMP failed: " + t);
+        }
     }
 
     /**

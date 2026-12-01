@@ -443,6 +443,28 @@ public final class DamageAdmission {
         }
     }
 
+    /**
+     * 2026-12-01：只解析血格 DataItem，<b>不做准入判定</b>。
+     *
+     * <p>登记"哪些血格受保护"必须和 {@code damage_admission} 的开关解耦：否则把准入关掉
+     * 就等于把字段直写门一起关掉——2026-12-01 21:18 的日志里 {@code dataitem=0} 就是这个原因
+     * （{@link #isProtected} 在 combat=SHADOW 下返回 false，登记全被跳过）。</p>
+     */
+    public static Object healthItemOfRaw(LivingEntity entity) {
+        try {
+            if (entity == null) {
+                return null;
+            }
+            EntityDataAccessor<Float> accessor = healthAccessor();
+            if (accessor == null) {
+                return null;
+            }
+            return healthDataItem(entity.getEntityData(), accessor);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     // ------------------------------------------------------------------ D3：DataItem 字段级封条
 
     /**

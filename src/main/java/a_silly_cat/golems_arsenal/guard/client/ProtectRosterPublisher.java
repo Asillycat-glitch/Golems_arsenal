@@ -40,6 +40,11 @@ public final class ProtectRosterPublisher {
         if (event.phase != TickEvent.Phase.END) {
             return;
         }
+        // 2026-12-01：卡死取证心跳（agent 侧超过 10 秒收不到就 dump 全部线程栈）。
+        try {
+            a_silly_cat.golems_arsenal.guard.sanctuary.AgentBridge.heartbeat();
+        } catch (Throwable ignored) {
+        }
         if (++ticks % INTERVAL_TICKS != 0) {
             return;
         }

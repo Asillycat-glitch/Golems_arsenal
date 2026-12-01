@@ -128,6 +128,7 @@ instrumentation = inst;
         GuardRuntime.setTargetListener(SanctuaryAgent::armTargets);
         NativeLoader.installQuietly();
         startSelfGuard(inst);
+        startStallWatch();
         // 2026-11-09：周期重打【不在这里】启动。加载期 retransform 会和类加载抢锁，
         // 而且 Entity/LivingEntity/DataItem 是 Mixin 大户，重定义会把所有 mod 的 mixin 一起剥掉。
         // 改成：只盯 AV 自己的 5 个类，并且由 mod 在 ServerStartedEvent 时调 armWatch() 启动。
@@ -742,6 +743,40 @@ instrumentation = inst;
      * 否则运行期会出现 {@code NoClassDefFoundError: GuardRuntime$UuidVault} —— 表现是
      * armWatch/protect 全部半失效，但日志里看起来"已经装上了"。</p>
      */
+    /**
+     * 2026-12-01：卡死取证线程。
+     *
+     * <p>mod 每 tick 调 {@code GuardRuntime.noteServerTick()}；这里超过 10 秒没心跳就把
+     * 所有线程栈写进 agent 日志（关键行立即 flush）。21:19 那一局卡死时没有任何栈可看，
+     * 这个线程就是为下一次准备的。</p>
+     */
+    private static void startStallWatch() {
+        Thread thread = new Thread(() -> {
+            long lastDump = 0L;
+            while (true) {
+                try {
+                    Thread.sleep(5000L);
+                    long last = GuardRuntime.lastServerTick();
+                    if (last <= 0L) {
+                        continue;
+                    }
+                    long now = System.currentTimeMillis();
+                    long age = now - last;
+                    if (age > 10_000L && now - lastDump > 30_000L) {
+                        lastDump = now;
+                        GuardRuntime.dumpAllThreads("server tick stalled " + age + "ms");
+                    }
+                } catch (InterruptedException ie) {
+                    return;
+                } catch (Throwable ignored) {
+                }
+            }
+        }, "SanctuaryAgent-StallWatch");
+        thread.setDaemon(true);
+        thread.start();
+        GuardRuntime.log("[SanctuaryAgent] stall watch armed (10s)");
+    }
+
     private static boolean stubComplete() {
         try {
             ClassLoader loader = GuardRuntime.class.getClassLoader();

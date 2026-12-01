@@ -118,7 +118,7 @@ public final class Sanctuary {
             // 直写门（2026-12-01）：把这只傀儡的血格 DataItem 登记给 agent，
             // 门只对"登记过的实例"生效，别的实体/别的 mod 一律放行。
             AgentBridge.protectDataItem(
-                    a_silly_cat.golems_arsenal.compat.artifact.DamageAdmission.healthItemOf(golem));
+                    a_silly_cat.golems_arsenal.compat.artifact.DamageAdmission.healthItemOfRaw(golem));
         } catch (Throwable ignored) {
         }
     }
@@ -131,7 +131,7 @@ public final class Sanctuary {
         }
         try {
             AgentBridge.forgetDataItem(
-                    a_silly_cat.golems_arsenal.compat.artifact.DamageAdmission.healthItemOf(golem));
+                    a_silly_cat.golems_arsenal.compat.artifact.DamageAdmission.healthItemOfRaw(golem));
         } catch (Throwable ignored) {
         }
     }

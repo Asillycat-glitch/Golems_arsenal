@@ -73,7 +73,16 @@ public final class AgentBridge {
         }
     }
 
-    /** 2026-12-01：字段级直写门拦下了多少次"把血量写低"。 */
+    /** 2026-12-01：卡死取证心跳（每个 server tick 一次）。 */
+    public static void heartbeat() {
+        try {
+            Class<?> runtime = Class.forName("sanctuary.agent.GuardRuntime");
+            runtime.getMethod("noteServerTick").invoke(null);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 2026-12-01：直写门拦下了多少次"把血量写低"。 */
     public static String dataItemDenied() {
         try {
             Class<?> runtime = Class.forName("sanctuary.agent.GuardRuntime");
