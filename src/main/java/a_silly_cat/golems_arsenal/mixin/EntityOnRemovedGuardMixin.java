@@ -1,6 +1,7 @@
 package a_silly_cat.golems_arsenal.mixin;
 
 import a_silly_cat.golems_arsenal.guard.client.ClientAuthority;
+import a_silly_cat.golems_arsenal.guard.sanctuary.RemovalGuard;
 import a_silly_cat.golems_arsenal.guard.sanctuary.Sanctuary;
 import net.minecraft.world.entity.Entity;
 import org.spongepowered.asm.mixin.Mixin;
@@ -25,9 +26,13 @@ public abstract class EntityOnRemovedGuardMixin {
     @Inject(method = "onRemovedFromWorld", at = @At("HEAD"), cancellable = true)
     private void ga$guardOnRemoved(CallbackInfo ci) {
         Entity entity = (Entity) (Object) this;
-        if (entity.level().isClientSide && ClientAuthority.isProtected(entity)) {
-            ClientAuthority.noteBlocked();
-            ci.cancel();
+        if (entity.level().isClientSide) {
+            // 2026-12-01：只对 KILLED 取消。回收手杖是 DISCARDED，取消它会留下模型残影。
+            if (ClientAuthority.isProtected(entity)
+                    && RemovalGuard.rawRemovalReason(entity) == Entity.RemovalReason.KILLED) {
+                ClientAuthority.noteBlocked();
+                ci.cancel();
+            }
             return;
         }
         if (Sanctuary.blockExternalClear(entity, "Entity.onRemovedFromWorld")) {

@@ -72,9 +72,10 @@ public final class RemovalGuard {
         // 判据只认"服务端此刻还把这只傀儡列在受保护名单里"（ClientAuthority 由我们的包同步），
         // 不在名单里（真死/回收/跨维度）一律放行，避免留幽灵。
         if (entity.level().isClientSide) {
+            // 2026-12-01：只拦 KILLED。回收手杖走 discard() → DISCARDED；
+            // 连 DISCARDED 一起拦会让客户端实体留在原地（模型残留），重放后叠在一起（隐身）。
             if (ClientAuthority.isProtected(entity)
-                    && (reason == Entity.RemovalReason.KILLED
-                        || reason == Entity.RemovalReason.DISCARDED)) {
+                    && reason == Entity.RemovalReason.KILLED) {
                 ClientAuthority.noteBlocked();
                 if (clientBlocked++ < 5) {
                     Golems_arsenal.LOGGER.info("[Sanctuary] client_remove_blocked uuid={} reason={}",

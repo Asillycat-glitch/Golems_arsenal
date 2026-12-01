@@ -9,18 +9,12 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 /**
- * "它还在不在"的读侧权威。
+ * "它还在不在"的读侧权威 + 移除第二步（{@code onRemovedFromWorld}）。
  *
- * <p>2026-11-08 调整：从"事后复活"改成"当场回答"。原因很直接——攻击方写
- * {@code removalReason} 之后，<b>别的模组在同一个 tick 里</b>就会调 {@code isRemoved()} /
- * {@code getRemovalReason()} 并据此走"已移除"分支（停止 AI、清 BossBar、跳过交互、触发掉落）。
- * 等下一 tick 再清字段，那些副作用已经发生了。</p>
- *
- * <p>口径见 {@link RemovalGuard#ledgerAlive}：有主 + 服务端 + ENFORCE + 账本说活着 +
- * 不是真死 + 不是跨维度 → 回答"没被移除"。跨维度必须先放行，否则传送会被自己卡住。</p>
- *
- * <p>字段本身仍然由 {@code Aegis} 清（读侧改不了真实字段），两层配合：读侧保证这一帧，
- * 写侧保证下一帧。</p>
+ * <p>2026-12-01 修正：客户端分支只对 <b>KILLED</b> 生效。
+ * 之前对所有受保护实体无条件撒谎/取消，结果回收手杖（{@code discard() → DISCARDED}）
+ * 也被拦下：客户端实体留在原地（模型残留），重新放出来又和旧实体叠在一起（隐身）。
+ * toaru 的 {@code gungnir_death} 走的是 {@code removeEntity(..., KILLED)}，拦这一种就够。</p>
  */
 @Mixin(value = Entity.class, priority = 2000)
 public abstract class EntityIsRemovedGuardMixin {
@@ -28,7 +22,14 @@ public abstract class EntityIsRemovedGuardMixin {
     @Inject(method = "isRemoved", at = @At("HEAD"), cancellable = true)
     private void ga$guardIsRemoved(CallbackInfoReturnable<Boolean> cir) {
         Entity entity = (Entity) (Object) this;
-        if (RemovalGuard.ledgerAlive(entity) || ClientAuthority.isProtected(entity)) {
+        if (entity.level() != null && entity.level().isClientSide) {
+            if (ClientAuthority.isProtected(entity)
+                    && RemovalGuard.rawRemovalReason(entity) == Entity.RemovalReason.KILLED) {
+                cir.setReturnValue(false);
+            }
+            return;
+        }
+        if (RemovalGuard.ledgerAlive(entity)) {
             cir.setReturnValue(false);
         }
     }
@@ -36,7 +37,14 @@ public abstract class EntityIsRemovedGuardMixin {
     @Inject(method = "getRemovalReason", at = @At("HEAD"), cancellable = true)
     private void ga$guardRemovalReason(CallbackInfoReturnable<Entity.RemovalReason> cir) {
         Entity entity = (Entity) (Object) this;
-        if (RemovalGuard.ledgerAlive(entity) || ClientAuthority.isProtected(entity)) {
+        if (entity.level() != null && entity.level().isClientSide) {
+            if (ClientAuthority.isProtected(entity)
+                    && RemovalGuard.rawRemovalReason(entity) == Entity.RemovalReason.KILLED) {
+                cir.setReturnValue(null);
+            }
+            return;
+        }
+        if (RemovalGuard.ledgerAlive(entity)) {
             cir.setReturnValue(null);
         }
     }
