@@ -83,7 +83,7 @@ public final class Watchdog {
             return;
         }
         if (event.getEntity() instanceof AbstractGolemEntity<?, ?> golem) {
-            Entity.RemovalReason reason = golem.getRemovalReason();
+            Entity.RemovalReason reason = RemovalGuard.rawRemovalReason(golem);
             if (reason == null) {
                 return;
             }
@@ -200,7 +200,7 @@ public final class Watchdog {
             if (!indexed && level.isLoaded(golem.blockPosition())) {
                 RemovalGuard.clearField(golem);
                 Entity.RemovalReason preReason = RemovalGuard.rawRemovalReason(golem);
-                boolean preRemoved = golem.isRemoved();
+                boolean preRemoved = RemovalGuard.rawIsRemoved(golem);
                 // 先走"直接塞回索引"（不触发 EntityJoinLevelEvent，也不会被 knownUuids 拒绝）；
                 // 失败再退回 addFreshEntity。
                 boolean ok = IndexGuard.reindex(golem);

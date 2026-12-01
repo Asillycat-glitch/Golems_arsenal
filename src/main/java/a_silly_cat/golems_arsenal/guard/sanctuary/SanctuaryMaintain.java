@@ -44,7 +44,7 @@ public final class SanctuaryMaintain {
                     if (!(entity instanceof AbstractGolemEntity<?, ?> golem)) {
                         continue;
                     }
-                    if (golem.isRemoved() || golem.getOwnerUUID() == null) {
+                    if (RemovalGuard.rawIsRemoved(golem) || golem.getOwnerUUID() == null) {
                         continue;
                     }
                     if (SanctuaryScopes.inHurt(golem) || SanctuaryScopes.inDeath()) {

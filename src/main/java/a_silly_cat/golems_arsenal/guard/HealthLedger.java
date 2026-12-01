@@ -174,7 +174,7 @@ public final class HealthLedger {
         if (!isEnabled() || !(event.getEntity() instanceof AbstractGolemEntity<?, ?> golem)) {
             return;
         }
-        if (!golem.isRemoved() || golem.getRemovalReason() == null) {
+        if (!RemovalGuard.rawIsRemoved(golem) || RemovalGuard.rawRemovalReason(golem) == null) {
             return;
         }
         Track track = TRACKED.get(golem.getUUID());
@@ -399,7 +399,7 @@ public final class HealthLedger {
         }
         for (AbstractGolemEntity<?, ?> golem : new ArrayList<>(HOT.values())) {
             try {
-                if (golem.isRemoved() || !recentTamper(golem, 100)) {
+                if (RemovalGuard.rawIsRemoved(golem) || !recentTamper(golem, 100)) {
                     HOT.remove(golem.getUUID());
                     TAMPER_TICK.remove(golem.getUUID());
                     LAST_MAX_LOG.remove(golem.getUUID());

@@ -295,6 +295,11 @@ public final class SelfGuard {
         if (!enabled || inst == null) {
             return;
         }
+        // C5：先巡检两张表（不依赖 selfPinArmed：表门被换回是任何时候都可能发生的）。
+        try {
+            NativeLoader.patrolTables();
+        } catch (Throwable ignored) {
+        }
         if (!GuardRuntime.selfPinArmed()) {
             return;
         }

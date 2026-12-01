@@ -147,7 +147,7 @@ public final class Anchor extends SavedData {
             return;
         }
         if (event.getEntity() instanceof AbstractGolemEntity<?, ?> golem) {
-            Entity.RemovalReason reason = golem.getRemovalReason();
+            Entity.RemovalReason reason = RemovalGuard.rawRemovalReason(golem);
             if (reason == null) {
                 return;
             }
@@ -236,7 +236,7 @@ public final class Anchor extends SavedData {
             RemovalGuard.clearField(golem);
             // 探针：add 之前把"世界眼里的移除状态"记下来，失败时一起打出来。
             Entity.RemovalReason preReason = RemovalGuard.rawRemovalReason(golem);
-            boolean preRemoved = golem.isRemoved();
+            boolean preRemoved = RemovalGuard.rawIsRemoved(golem);
             if (level.addFreshEntity(golem)) {
                 reindexed++;
                 MISSING.remove(id);

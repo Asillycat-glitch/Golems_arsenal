@@ -88,7 +88,20 @@ public final class HookTest {
         check("allow: blocked 不再增长", NativeLoader.blocked() == blockedAfterDeny,
                 "blocked=" + NativeLoader.blocked());
 
-        // ---- 3) 诊断串 ----
+        // ---- 3) C5：表项巡检 ----
+        check("C5: 装好后两张表都完好",
+                NativeLoader.tableIntact() == 1 && NativeLoader.jniTableIntact() == 1,
+                "jvmti=" + NativeLoader.tableIntact() + " jni=" + NativeLoader.jniTableIntact());
+        NativeLoader.testBreakTables();
+        check("C5: 被换回原始指针后能发现",
+                NativeLoader.tableIntact() == 0 && NativeLoader.jniTableIntact() == 0,
+                "jvmti=" + NativeLoader.tableIntact() + " jni=" + NativeLoader.jniTableIntact());
+        int repaired = NativeLoader.repairTables();
+        check("C5: repair 后恢复",
+                repaired == 1 && NativeLoader.jniTableIntact() == 1,
+                "repaired=" + repaired + " jni=" + NativeLoader.jniTableIntact());
+
+        // ---- 4) 诊断串 ----
         String diag = NativeLoader.diag();
         System.out.println("[test] diag: " + diag);
         check("diag 非空", diag != null && !diag.isEmpty(), "diag=" + diag);

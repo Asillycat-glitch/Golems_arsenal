@@ -144,6 +144,56 @@ public final class NativeLoader {
         try { return loaded ? gate() : 0; } catch (Throwable t) { return -9; }
     }
 
+    // ---- C5：表项巡检（2026-12-01）----
+
+    private static native int tableIntact();
+
+    private static native int jniTableIntact();
+
+    private static native int repairTables();
+
+    /**
+     * 每轮自检调用：两张表有一张被换回原始指针 → 重新装并计一次。
+     *
+     * <p>为什么需要：我们换掉的表项本身也是可写内存，对手可以再换回去。
+     * 表门"装上了"不是一次性事实，需要能被复查。</p>
+     */
+    public static void patrolTables() {
+        if (!loaded) {
+            return;
+        }
+        try {
+            int jvmti = tableIntact();
+            int jni = jniTableIntact();
+            if (jvmti == 0 || jni == 0) {
+                int fixed = repairTables();
+                tableTampered++;
+                GuardRuntime.log("[SanctuaryAgent] TABLE-TAMPERED jvmti=" + jvmti
+                        + " jni=" + jni + " repaired=" + fixed + " count=" + tableTampered);
+                publishDiag();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static long tableTampered;
+
+    public static long tableTampered() {
+        return tableTampered;
+    }
+
+    public static String tablesLine() {
+        if (!loaded) {
+            return "tables=off";
+        }
+        try {
+            return "tables{jvmti=" + tableIntact() + " jni=" + jniTableIntact()
+                    + " tampered=" + tableTampered + "}";
+        } catch (Throwable t) {
+            return "tables=?";
+        }
+    }
+
     private static String gateQuietly() {
         int g = gateStatus();
         return g == 1 ? "installed" : String.valueOf(g);
@@ -159,7 +209,8 @@ public final class NativeLoader {
                     + " blocked=" + blockedCount()
                     + " allowed=" + allowedCount()
                     + " gate=" + gateQuietly()
-                    + " last=" + lastSite();
+                    + " last=" + lastSite()
+                    + " " + tablesLine();
         } catch (Throwable t) {
             return "native=on diag-unavailable(" + t.getClass().getSimpleName() + ")";
         }

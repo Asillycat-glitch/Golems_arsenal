@@ -408,8 +408,136 @@ static int install_jvmti_gate(JNIEnv* env) {
     return 1;
 }
 
-__declspec(dllexport) jint JNICALL Java_sanctuary_agent_NativeLoader_jvmtiBlocked(JNIEnv* env, jclass cls) {
+/* ---- C5（2026-12-01）：表项巡检 ----
+ *
+ * 我们换掉的表项本身也是内存：对手可以再换回去，或者把我们的 hook inline 掉。
+ * 这里把"表应该长什么样"变成可查询的事实，并提供 repair 入口。
+ * 判据只看指针是否仍是我们的函数 —— 不认任何 mod 名字。
+ */
+static int jvmti_table_intact(void) {
+    if (g_jvmti == NULL) {
+        return -1;
+    }
+    struct jvmtiInterface_1_* table = *((struct jvmtiInterface_1_**) g_jvmti);
+    if (table == NULL) {
+        return -1;
+    }
+    return (table->RedefineClasses == hook_RedefineClasses
+            && table->RetransformClasses == hook_RetransformClasses
+            && table->AddCapabilities == hook_AddCapabilities) ? 1 : 0;
+}
+
+static int jni_table_intact(void) {
+    JNIEnv* env = jni_env_or_null();
+    if (env == NULL) {
+        return -1;
+    }
+    const struct JNINativeInterface_* table = *((const struct JNINativeInterface_**) env);
+    if (table == NULL) {
+        return -1;
+    }
+    return (table->SetObjectField == hook_SetObjectField
+            && table->SetFloatField == hook_SetFloatField
+            && table->SetDoubleField == hook_SetDoubleField
+            && table->SetStaticObjectField == hook_SetStaticObjectField
+            && table->SetStaticIntField == hook_SetStaticIntField
+            && table->SetStaticLongField == hook_SetStaticLongField
+            && table->SetStaticFloatField == hook_SetStaticFloatField
+            && table->SetStaticDoubleField == hook_SetStaticDoubleField) ? 1 : 0;
+}
+
+static int repair_tables(void) {
+    JNIEnv* env = jni_env_or_null();
+    if (env != NULL) {
+        struct JNINativeInterface_* jni = *((struct JNINativeInterface_**) env);
+        if (jni != NULL) {
+            DWORD oldP = 0;
+            if (VirtualProtect((LPVOID) jni, sizeof(*jni), PAGE_READWRITE, &oldP)) {
+                jni->SetObjectField = hook_SetObjectField;
+                jni->SetFloatField = hook_SetFloatField;
+                jni->SetDoubleField = hook_SetDoubleField;
+                jni->SetStaticObjectField = hook_SetStaticObjectField;
+                jni->SetStaticIntField = hook_SetStaticIntField;
+                jni->SetStaticLongField = hook_SetStaticLongField;
+                jni->SetStaticFloatField = hook_SetStaticFloatField;
+                jni->SetStaticDoubleField = hook_SetStaticDoubleField;
+                VirtualProtect((LPVOID) jni, sizeof(*jni), oldP, &oldP);
+            }
+        }
+    }
+    if (g_jvmti != NULL) {
+        struct jvmtiInterface_1_* table = *((struct jvmtiInterface_1_**) g_jvmti);
+        if (table != NULL) {
+            DWORD oldP = 0;
+            if (VirtualProtect((LPVOID) table, sizeof(*table), PAGE_READWRITE, &oldP)) {
+                table->RedefineClasses = hook_RedefineClasses;
+                table->RetransformClasses = hook_RetransformClasses;
+                table->AddCapabilities = hook_AddCapabilities;
+                VirtualProtect((LPVOID) table, sizeof(*table), oldP, &oldP);
+            }
+        }
+    }
+    return jvmti_table_intact();
+}
+
+/** 测试专用：把两张表恢复成原始指针，用来验证巡检确实能发现"被换回去"。 */
+static void break_tables_for_test(void) {
+    JNIEnv* env = jni_env_or_null();
+    if (env != NULL) {
+        struct JNINativeInterface_* jni = *((struct JNINativeInterface_**) env);
+        if (jni != NULL) {
+            DWORD oldP = 0;
+            if (VirtualProtect((LPVOID) jni, sizeof(*jni), PAGE_READWRITE, &oldP)) {
+                jni->SetObjectField = o_SetObjectField;
+                jni->SetFloatField = o_SetFloatField;
+                jni->SetDoubleField = o_SetDoubleField;
+                jni->SetStaticObjectField = o_SetStaticObjectField;
+                jni->SetStaticIntField = o_SetStaticIntField;
+                jni->SetStaticLongField = o_SetStaticLongField;
+                jni->SetStaticFloatField = o_SetStaticFloatField;
+                jni->SetStaticDoubleField = o_SetStaticDoubleField;
+                VirtualProtect((LPVOID) jni, sizeof(*jni), oldP, &oldP);
+            }
+        }
+    }
+    if (g_jvmti != NULL) {
+        struct jvmtiInterface_1_* table = *((struct jvmtiInterface_1_**) g_jvmti);
+        if (table != NULL) {
+            DWORD oldP = 0;
+            if (VirtualProtect((LPVOID) table, sizeof(*table), PAGE_READWRITE, &oldP)) {
+                table->RedefineClasses = o_RedefineClasses;
+                table->RetransformClasses = o_RetransformClasses;
+                table->AddCapabilities = o_AddCapabilities;
+                VirtualProtect((LPVOID) table, sizeof(*table), oldP, &oldP);
+            }
+        }
+    }
+}
+
+__declspec(dllexport) jint JNICALL Java_sanctuary_agent_NativeLoader_tableIntact(JNIEnv* env, jclass cls) {
     (void) env;
+    (void) cls;
+    return (jint) jvmti_table_intact();
+}
+
+__declspec(dllexport) jint JNICALL Java_sanctuary_agent_NativeLoader_jniTableIntact(JNIEnv* env, jclass cls) {
+    (void) cls;
+    return (jint) jni_table_intact();
+}
+
+__declspec(dllexport) jint JNICALL Java_sanctuary_agent_NativeLoader_repairTables(JNIEnv* env, jclass cls) {
+    (void) env;
+    (void) cls;
+    return (jint) repair_tables();
+}
+
+__declspec(dllexport) void JNICALL Java_sanctuary_agent_NativeLoader_testBreakTables(JNIEnv* env, jclass cls) {
+    (void) env;
+    (void) cls;
+    break_tables_for_test();
+}
+
+__declspec(dllexport) jint JNICALL Java_sanctuary_agent_NativeLoader_jvmtiBlocked(JNIEnv* env, jclass cls) {    (void) env;
     (void) cls;
     return (jint) g_jvmtiBlocked;
 }
@@ -471,10 +599,11 @@ __declspec(dllexport) jstring JNICALL Java_sanctuary_agent_NativeLoader_diag(JNI
     char buf[512];
     snprintf(buf, sizeof(buf),
              "loaded=1 installed=%d code=%d jnitable{allow=%ld deny=%ld last=%s} "
-             "jvmti{gate=%d deny=%ld last=%s} policy=c1c2 vm=%s",
+             "jvmti{gate=%d deny=%ld last=%s} policy=c1c2 tables{jvmti=%d,jni=%d} vm=%s",
              g_installed, g_install_code,
              (long) g_allowed, (long) g_blocked, g_last_site,
              g_gate_status, (long) g_jvmtiBlocked, g_last_jvmti_op,
+             jvmti_table_intact(), jni_table_intact(),
              g_vm != NULL ? "yes" : "null");
     return (*env)->NewStringUTF(env, buf);
 }

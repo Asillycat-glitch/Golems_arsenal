@@ -335,7 +335,7 @@ public final class RemovalGuard {
             return false;
         }
         try {
-            Entity.RemovalReason reason = golem.getRemovalReason();
+            Entity.RemovalReason reason = rawRemovalReason(golem);
             if (reason == null) {
                 return false;
             }
@@ -395,7 +395,7 @@ public final class RemovalGuard {
         if (entity.level().isClientSide || golem.getOwnerUUID() == null) {
             return false;
         }
-        Entity.RemovalReason reason = golem.getRemovalReason();
+        Entity.RemovalReason reason = rawRemovalReason(golem);
         if (reason == null) {
             return false;
         }
@@ -502,6 +502,11 @@ public final class RemovalGuard {
         } catch (Throwable ignored) {
             return entity.getRemovalReason();
         }
+    }
+
+    /** 与 {@link #rawRemovalReason} 配套：对手可以用 @WrapMethod 包 isRemoved()，字段不会。 */
+    public static boolean rawIsRemoved(Entity entity) {
+        return entity != null && rawRemovalReason(entity) != null;
     }
 
     private static void log(AbstractGolemEntity<?, ?> golem, String action, Entity.RemovalReason reason) {
