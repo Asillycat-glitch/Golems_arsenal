@@ -2770,6 +2770,11 @@ public final class GuardRuntime {
         return dataItemDenied;
     }
 
+    /** 字段偏移是否已经拿到（-1 = 还没）。 */
+    public static long dataItemOffset() {
+        return DATA_ITEM_OFFSET;
+    }
+
     // ---- 卡死取证（2026-12-01） ----
     //
     // 21:19 那一局"卡死"没留下任何线程栈：agent 日志被缓冲、游戏也没崩到 hs_err。

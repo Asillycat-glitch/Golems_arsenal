@@ -541,6 +541,18 @@ public final class SanctuaryTransformer implements ClassFileTransformer {
         // 2026-12-01：字段级直写门。只改一个类、一条 PUTFIELD，不引入分支/不改 frames。
         if (DataItemFieldGate.TARGET.equals(className)) {
             try {
+                // retransform 时 classBeingRedefined 就是正确的 Class（在 MC 的 loader 里），
+                // 用它解析 f_135391_ 的偏移；首次加载时它可能为 null，等补打那一轮再设。
+                if (classBeingRedefined != null && GuardRuntime.dataItemOffset() < 0) {
+                    try {
+                        java.lang.reflect.Field valueField =
+                                classBeingRedefined.getDeclaredField("f_135391_");
+                        valueField.setAccessible(true);
+                        GuardRuntime.setDataItemField(valueField);
+                    } catch (Throwable t) {
+                        GuardRuntime.log("[SanctuaryAgent] DATAITEM-FIELD-LOOKUP-FAILED " + t);
+                    }
+                }
                 byte[] gated = DataItemFieldGate.apply(classfileBuffer);
                 if (gated != classfileBuffer) {
                     GuardRuntime.log("[SanctuaryAgent] DATAITEM-GATE applied");

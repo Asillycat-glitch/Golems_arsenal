@@ -66,22 +66,8 @@ instrumentation = inst;
         }
         Properties props = Config.load(args);
         GuardRuntime.init(props);
-        // 2026-12-01：字段级直写门的偏移。DataItem 在 mod 的类加载器里，bootstrap 看不到它，
-        // 所以这里解析好 Field、算出 Unsafe offset 交给 GuardRuntime。
-        try {
-            ClassLoader modLoader = GuardRuntime.modLoader();
-            if (modLoader == null) {
-                modLoader = Thread.currentThread().getContextClassLoader();
-            }
-            Class<?> dataItem = Class.forName(
-                    "net.minecraft.network.syncher.SynchedEntityData$DataItem", false, modLoader);
-            java.lang.reflect.Field valueField = dataItem.getDeclaredField("f_135391_");
-            valueField.setAccessible(true);
-            GuardRuntime.setDataItemField(valueField);
-        } catch (Throwable t) {
-            GuardRuntime.log("[SanctuaryAgent] DATAITEM-GATE-INIT-FAILED " + t);
-        }
-        scrubber = new Scrubber(inst, 2000);
+        // 2026-12-01：字段偏移不在这里解析 —— agent 线程的 loader 看不到 MC。
+        // 改在 SanctuaryTransformer.transform 的 retransform 轮次里，用 classBeingRedefined 解析。
         scrubber.start();
         GuardRuntime.log("[SanctuaryAgent] scrubber started");
         boolean patchObjects = "true".equalsIgnoreCase(
@@ -409,17 +395,15 @@ instrumentation = inst;
                 }
             }
             // 2026-12-01：DataItem 可能早于 agent 加载，补打一次，字段写门才会生效。
-            try {
-                ClassLoader modLoader = GuardRuntime.modLoader();
-                if (modLoader == null) {
-                    modLoader = Thread.currentThread().getContextClassLoader();
+            // 不能用 Class.forName：agent 线程的 loader 看不到 MC（21:39 的 INIT-FAILED 就是它）。
+            // 这里按名字字符串在已加载类里找，Class 对象自带正确的 loader。
+            for (Class<?> loaded : inst.getAllLoadedClasses()) {
+                if (loaded != null
+                        && "net.minecraft.network.syncher.SynchedEntityData$DataItem".equals(loaded.getName())
+                        && inst.isModifiableClass(loaded)) {
+                    batch.add(loaded);
+                    break;
                 }
-                Class<?> dataItem = Class.forName(
-                        "net.minecraft.network.syncher.SynchedEntityData$DataItem", false, modLoader);
-                if (dataItem != null && inst.isModifiableClass(dataItem)) {
-                    batch.add(dataItem);
-                }
-            } catch (Throwable ignored) {
             }
             if (batch.isEmpty()) {
                 GuardRuntime.log("[SanctuaryAgent] body-replace: no loaded target yet");
