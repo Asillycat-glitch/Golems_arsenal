@@ -15,6 +15,8 @@ public final class NativeLoader {
 
     public static native int blocked();
 
+    public static native int jvmtiBlocked();
+
     public static native int allowed();
 
     public static native int gate();

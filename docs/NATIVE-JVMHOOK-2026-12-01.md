@@ -189,9 +189,9 @@ jvmtiDenied=3
 
 | 风险 | 说明 | 开关 |
 |---|---|---|
-| 表门现在**真的会拒绝**第三方 retransform | 返回 `JVMTI_ERROR_NOT_AVAILABLE`；AV / toaru 的功能可能报错，极端情况崩 | `-Dsanctuary.jnitable=false`（只关 JNI 表门与 JVMTI 表门） |
-| JNI 表门拦截过宽 | 判据是 `GuardRuntime.isExempt(target)`；测试桩里是显式开关，真实策略没改 | 同上 |
-| 离线测试 ≠ MC 内行为 | 只证明"表被替换 + 回调可达 + 拒绝生效"；不证明 MC 的 ClassLoader/线程模型下一致 | — |
+| 表门现在**只拒守卫类**（C1） | 非守卫类的 retransform 一律转发；守卫类（`a_silly_cat/golems_arsenal/**`、`sanctuary/agent/**`）的 retransform/redefine 被**静默**拒绝（C2） | `-Dsanctuary.jnitable=false` 关整个 DLL；`-Dsanctuary.jvmtitable=false` 让守卫类也放行 |
+| JNI 静态字段写被拦（C1） | `SetStatic*Field` 命中我们自己的类时拒绝；实例字段仍按 `isExempt` 判 | 同上 |
+| 离线测试 ≠ MC 内行为 | 只证明"表被替换 + 回调可达 + 拒绝生效 + 不抛异常" | — |
 
 **建议的验证顺序**
 
@@ -199,6 +199,43 @@ jvmtiDenied=3
 2. 打开表门再跑一局，看 `native=` 行 `gate=1`、`blocked/allowed` 是否随战斗增长；
 3. 用 toaru 的枪打傀儡：`jvmtiDenied` 若增长，说明它的 AV retransform 走的是共享表 → 已被我们拦；
 4. 若出现 `NoClassDefFoundError` / toaru 功能异常，先关表门复测，再决定是否要"只拒我们认识的类"。
+
+---
+
+## 6b. 策略变更：C1 / C2 / C3（2026-12-01 晚）
+
+> 起因：实测"一律拒绝"会让第三方 mod 吃到 `java.lang.InternalError`（见 §8 的 agent 测试），
+> 这是"误伤"而不是"防御"。改成按目标类过滤。
+
+| 项 | 改动 | 位置 |
+|---|---|---|
+| **C1** | 只拒 `a_silly_cat/golems_arsenal/**` 与 `sanctuary/agent/**` 的 retransform/redefine；其它一律转发。类名用 JVMTI `GetClassSignature` 取（JNI 没有 `GetClassName`） | `native/sanctuary_jvmhook.c` |
+| **C1b** | JNI 侧补挂 `SetStaticObjectField/Int/Long/Float/Double`；Java 侧 `nativeFieldWrite` 增加"目标是 Class 且属于我们自己"的拒绝分支（判据状态都是 static） | `sanctuary_jvmhook.c` + `GuardRuntime.nativeFieldWrite` |
+| **C1c** | `AddCapabilities` 不再拦截（后 attach 的 agent/JFR 需要它；真正的门在 redefine/retransform） | `hook_AddCapabilities` |
+| **C2** | 拒绝时返回 `JVMTI_ERROR_NONE`（静默），不再让调用方抛 `InternalError` | 同 C1 |
+| **C3** | `SelfGuard` 钉住范围加 `compat/artifact/`（`DamageAdmission`）与 `mixin/`；状态推进 `GuardRuntime`，`/ga guard diag` 新增 `selfGuard=` | `SelfGuard.java`、`GuardRuntime.java`、`Diag.java` |
+
+**离线验收**（`native/test.ps1` 第二阶段，真实 `-javaagent`）：
+
+```
+[agent] retransform(normal-class) OK (silent)      ← C1：普通类照常放行
+PASS normal retransform 未被拦
+[agent] retransform(guard-class) OK (silent)       ← C2：守卫类静默拒绝（不抛 InternalError）
+PASS guard retransform 被静默拒绝
+[agent] redefine(guard-class) OK (silent)          ← C1：Redefine 同样按类过滤
+PASS guard redefine 被静默拒绝
+[agent] retransform(guard-allowed) OK (silent)     ← trusted 作用域仍可改（SelfGuard 自愈）
+PASS guard retransform 在 trusted 下放行
+AGENT_TEST_OK
+```
+
+**C 的边界**（下一轮如果又被突破，按这个分型）：
+
+| 形态 | 观测 | 下一步 |
+|---|---|---|
+| 守卫类字节变了 | `selfGuard` 的 `restored/rewrites` 涨；`jvmtiSites` 指向别人 | C1 生效中；若仍被改，说明对方绕过表（自持函数指针/Unsafe）→ 上 C4/C5 |
+| 守卫类没变但判定错 | `jvmtiSites=none`，`PROTECTED`/`SEALED_HEALTH` 异常 | 改的是状态不是代码 → C4（状态搬 native 金库） |
+| 表门失效 | `native=… gate≠1` | C5（表项巡检）+ C6（进程外权威） |
 
 ---
 

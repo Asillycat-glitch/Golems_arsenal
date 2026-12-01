@@ -41,6 +41,7 @@ public final class Diag {
         row(sb, "native", AgentBridge.nativeStatusLine());
         row(sb, "jvmtiDenied", jvmtiDenied());
         row(sb, "jvmtiSites", jvmtiSites());
+        row(sb, "selfGuard", selfGuardStatus());
         row(sb, "worldIndex", "n/a (WorldIndexGuard 未回填)");
         return sb.toString();
     }
@@ -65,6 +66,17 @@ public final class Diag {
         try {
             Class<?> runtime = Class.forName("sanctuary.agent.GuardRuntime");
             Object value = runtime.getMethod("jvmtiSites").invoke(null);
+            return value == null ? "?" : String.valueOf(value);
+        } catch (Throwable ignored) {
+            return "agent=off";
+        }
+    }
+
+    /** C3：类字节钉住状态（pin/dirty/restored）。 */
+    private static String selfGuardStatus() {
+        try {
+            Class<?> runtime = Class.forName("sanctuary.agent.GuardRuntime");
+            Object value = runtime.getMethod("selfGuardStatus").invoke(null);
             return value == null ? "?" : String.valueOf(value);
         } catch (Throwable ignored) {
             return "agent=off";

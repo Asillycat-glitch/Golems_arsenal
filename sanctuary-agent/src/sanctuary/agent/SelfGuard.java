@@ -48,6 +48,12 @@ public final class SelfGuard {
     private static final String[] OWN_PREFIXES = {
             "sanctuary/agent/",
             "a_silly_cat/golems_arsenal/guard/",
+            // C3（2026-12-01）：决策类不止在 guard/ 下。
+            // DamageAdmission 是"写入口准入"的唯一实现，改掉它等于把所有写门关掉。
+            "a_silly_cat/golems_arsenal/compat/artifact/",
+            // mixin 包：Mixin 改写的是"目标类"，不改写我们自己的 mixin 类；
+            // 把它们一起钉住，堵住"redefine 我们的 mixin 让它注入空逻辑"这条路。
+            "a_silly_cat/golems_arsenal/mixin/",
     };
 
     /**
@@ -300,6 +306,7 @@ public final class SelfGuard {
         long last = LAST_REPORT.get();
         if (now - last > 60_000L && LAST_REPORT.compareAndSet(last, now)) {
             GuardRuntime.log(statusLine());
+            publishStatus();
         }
     }
 
@@ -321,6 +328,14 @@ public final class SelfGuard {
                 + " rewrites=" + REWRITES.get()
                 + " restored=" + RESTORED.get()
                 + " samples=" + sampleHashes();
+    }
+
+    /** 把状态推进 bootstrap 层的 GuardRuntime，让 /ga guard diag 能读到（mod 看不到 agent jar）。 */
+    public static void publishStatus() {
+        try {
+            GuardRuntime.setSelfGuardStatus(statusLine());
+        } catch (Throwable ignored) {
+        }
     }
 
     private static String sampleHashes() {

@@ -20,6 +20,11 @@
 // 测试：native/test.ps1
 
 #include <windows.h>
+/* windows.h 把 GetClassName 定义成 GetClassNameA/W 宏（winuser.h），
+ * 会和 JNI 表里的 GetClassName 撞名；这里先取消宏，后面用的是 JNI 版本。 */
+#ifdef GetClassName
+#undef GetClassName
+#endif
 #include <jni.h>
 #include <jvmti.h>
 #include <stdint.h>
@@ -44,6 +49,13 @@ static void (JNICALL *o_DeleteLocalRef)(JNIEnv*, jobject);
 static void (JNICALL *o_SetObjectField)(JNIEnv*, jobject, jfieldID, jobject);
 static void (JNICALL *o_SetFloatField)(JNIEnv*, jobject, jfieldID, jfloat);
 static void (JNICALL *o_SetDoubleField)(JNIEnv*, jobject, jfieldID, jdouble);
+/* C1（2026-12-01）：静态字段写也要过门 —— 判据状态（PROTECTED/EXEMPT/SEALED_HEALTH）
+ * 都是 static，只挂实例版等于留了一条"改判据"的路。 */
+static void (JNICALL *o_SetStaticObjectField)(JNIEnv*, jclass, jfieldID, jobject);
+static void (JNICALL *o_SetStaticIntField)(JNIEnv*, jclass, jfieldID, jint);
+static void (JNICALL *o_SetStaticLongField)(JNIEnv*, jclass, jfieldID, jlong);
+static void (JNICALL *o_SetStaticFloatField)(JNIEnv*, jclass, jfieldID, jfloat);
+static void (JNICALL *o_SetStaticDoubleField)(JNIEnv*, jclass, jfieldID, jdouble);
 
 // ---- 诊断计数（2026-12-01） ----
 static volatile LONG g_allowed = 0;
@@ -102,6 +114,36 @@ static void JNICALL hook_SetDoubleField(JNIEnv* env, jobject obj, jfieldID field
     }
 }
 
+static void JNICALL hook_SetStaticObjectField(JNIEnv* env, jclass cls, jfieldID field, jobject value) {
+    if (java_allows(env, (jobject) cls, "jni.SetStaticObjectField")) {
+        o_SetStaticObjectField(env, cls, field, value);
+    }
+}
+
+static void JNICALL hook_SetStaticIntField(JNIEnv* env, jclass cls, jfieldID field, jint value) {
+    if (java_allows(env, (jobject) cls, "jni.SetStaticIntField")) {
+        o_SetStaticIntField(env, cls, field, value);
+    }
+}
+
+static void JNICALL hook_SetStaticLongField(JNIEnv* env, jclass cls, jfieldID field, jlong value) {
+    if (java_allows(env, (jobject) cls, "jni.SetStaticLongField")) {
+        o_SetStaticLongField(env, cls, field, value);
+    }
+}
+
+static void JNICALL hook_SetStaticFloatField(JNIEnv* env, jclass cls, jfieldID field, jfloat value) {
+    if (java_allows(env, (jobject) cls, "jni.SetStaticFloatField")) {
+        o_SetStaticFloatField(env, cls, field, value);
+    }
+}
+
+static void JNICALL hook_SetStaticDoubleField(JNIEnv* env, jclass cls, jfieldID field, jdouble value) {
+    if (java_allows(env, (jobject) cls, "jni.SetStaticDoubleField")) {
+        o_SetStaticDoubleField(env, cls, field, value);
+    }
+}
+
 // 找到并缓存 GuardRuntime + 回调方法（必须在覆盖表之前做）
 // 只抓原始函数指针，不改表
 static void capture_table(JNIEnv* env) {
@@ -122,6 +164,11 @@ static void capture_table(JNIEnv* env) {
     o_SetObjectField = table->SetObjectField;
     o_SetFloatField = table->SetFloatField;
     o_SetDoubleField = table->SetDoubleField;
+    o_SetStaticObjectField = table->SetStaticObjectField;
+    o_SetStaticIntField = table->SetStaticIntField;
+    o_SetStaticLongField = table->SetStaticLongField;
+    o_SetStaticFloatField = table->SetStaticFloatField;
+    o_SetStaticDoubleField = table->SetStaticDoubleField;
 }
 
 static int bind_java(JNIEnv* env) {
@@ -162,6 +209,11 @@ static int install_hook(JNIEnv* env) {
     o_SetObjectField = table->SetObjectField;
     o_SetFloatField = table->SetFloatField;
     o_SetDoubleField = table->SetDoubleField;
+    o_SetStaticObjectField = table->SetStaticObjectField;
+    o_SetStaticIntField = table->SetStaticIntField;
+    o_SetStaticLongField = table->SetStaticLongField;
+    o_SetStaticFloatField = table->SetStaticFloatField;
+    o_SetStaticDoubleField = table->SetStaticDoubleField;
 
     // 2) 表在只读页里：改页属性后原地写
     DWORD oldProtect = 0;
@@ -169,6 +221,11 @@ static int install_hook(JNIEnv* env) {
     table->SetObjectField = hook_SetObjectField;
     table->SetFloatField = hook_SetFloatField;
     table->SetDoubleField = hook_SetDoubleField;
+    table->SetStaticObjectField = hook_SetStaticObjectField;
+    table->SetStaticIntField = hook_SetStaticIntField;
+    table->SetStaticLongField = hook_SetStaticLongField;
+    table->SetStaticFloatField = hook_SetStaticFloatField;
+    table->SetStaticDoubleField = hook_SetStaticDoubleField;
     VirtualProtect((LPVOID) table, sizeof(*table), oldProtect, &oldProtect);
 
     // 3) JVMTI 表门（v3：先把 JavaVM 拿到，install() 路径下原本恒为 NULL）
@@ -205,24 +262,105 @@ static int java_jvmti_allows(JNIEnv* env, const char* op) {
     return ok == JNI_TRUE;
 }
 
-static jvmtiError JNICALL hook_RedefineClasses(jvmtiEnv* e, jint n, const jvmtiClassDefinition* d) {
+/* ---- C1/C2（2026-12-01）：按目标类过滤 + 静默拒绝 ----
+ *
+ * C1：只有"改写我们自己的包"才拒；net/minecraft、宿主、其它 mod 一律转发。
+ *     这样不会再把别人的 retransform 打死（旧策略一律拒 → 对方吃 InternalError）。
+ * C2：拒绝时返回 JVMTI_ERROR_NONE（调用方以为成功，JVM 不应用），不再抛 InternalError。
+ *
+ * 判据只看类名，不看调用者身份 —— 换任何 mod 做同样的事，结果一样。
+ */
+static JNIEnv* jni_env_or_null(void) {
     JNIEnv* env = NULL;
-    if (g_vm != NULL) (*g_vm)->GetEnv(g_vm, (void**) &env, JNI_VERSION_1_8);
-    if (!java_jvmti_allows(env, "RedefineClasses")) { InterlockedIncrement(&g_jvmtiBlocked); return JVMTI_ERROR_NOT_AVAILABLE; }
-    return o_RedefineClasses(e, n, d);
+    if (g_vm != NULL) {
+        (*g_vm)->GetEnv(g_vm, (void**) &env, JNI_VERSION_1_8);
+    }
+    return env;
+}
+
+static int is_guard_name(const char* name) {
+    if (name == NULL) {
+        return 0;
+    }
+    return strncmp(name, "a_silly_cat/golems_arsenal/", 27) == 0
+        || strncmp(name, "sanctuary/agent/", 16) == 0;
+}
+
+/*
+ * JNI 没有 GetClassName（那是 Win32 的 API）；取类名走 JVMTI 的 GetClassSignature：
+ *   a_silly_cat.golems_arsenal.guard.Anchor → "La_silly_cat/golems_arsenal/guard/Anchor;"
+ * 失败一律当"不是守卫类"（fail-open）：宁可放过一次，也不要因为拿不到签名把别人的
+ * retransform 全拒了。
+ */
+static int class_is_guard(jclass cls) {
+    if (cls == NULL || g_jvmti == NULL) {
+        return 0;
+    }
+    char* sig = NULL;
+    if ((*g_jvmti)->GetClassSignature(g_jvmti, cls, &sig, NULL) != JVMTI_ERROR_NONE || sig == NULL) {
+        return 0;
+    }
+    const char* name = sig;
+    if (*name == 'L') {
+        name++;
+    }
+    int hit = is_guard_name(name);
+    (*g_jvmti)->Deallocate(g_jvmti, (unsigned char*) sig);
+    return hit;
+}
+
+static int touches_guard_classes(jint n, const jclass* classes) {
+    if (classes == NULL) {
+        return 0;
+    }
+    for (jint i = 0; i < n; i++) {
+        if (class_is_guard(classes[i])) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int touches_guard_redefinitions(jint n, const jvmtiClassDefinition* defs) {
+    if (defs == NULL) {
+        return 0;
+    }
+    for (jint i = 0; i < n; i++) {
+        if (class_is_guard(defs[i].klass)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static jvmtiError JNICALL hook_RedefineClasses(jvmtiEnv* e, jint n, const jvmtiClassDefinition* d) {
+    JNIEnv* env = jni_env_or_null();
+    // 非守卫类：直接转发（C1）。env 拿不到时也无法问 trusted，按"不拦"处理。
+    if (!touches_guard_redefinitions(n, d)) {
+        return o_RedefineClasses(e, n, d);
+    }
+    if (env != NULL && java_jvmti_allows(env, "RedefineClasses")) {
+        return o_RedefineClasses(e, n, d);
+    }
+    InterlockedIncrement(&g_jvmtiBlocked);
+    return JVMTI_ERROR_NONE;   // C2：静默
 }
 
 static jvmtiError JNICALL hook_RetransformClasses(jvmtiEnv* e, jint n, const jclass* c) {
-    JNIEnv* env = NULL;
-    if (g_vm != NULL) (*g_vm)->GetEnv(g_vm, (void**) &env, JNI_VERSION_1_8);
-    if (!java_jvmti_allows(env, "RetransformClasses")) { InterlockedIncrement(&g_jvmtiBlocked); return JVMTI_ERROR_NOT_AVAILABLE; }
-    return o_RetransformClasses(e, n, c);
+    JNIEnv* env = jni_env_or_null();
+    if (!touches_guard_classes(n, c)) {
+        return o_RetransformClasses(e, n, c);
+    }
+    if (env != NULL && java_jvmti_allows(env, "RetransformClasses")) {
+        return o_RetransformClasses(e, n, c);
+    }
+    InterlockedIncrement(&g_jvmtiBlocked);
+    return JVMTI_ERROR_NONE;   // C2：静默
 }
 
+/* C1：AddCapabilities 不再一刀切拒绝 —— 后 attach 的 agent（JFR/调优工具）要靠它。
+ * 真正的门在 Redefine/Retransform 上，按类过滤。 */
 static jvmtiError JNICALL hook_AddCapabilities(jvmtiEnv* e, const jvmtiCapabilities* c) {
-    JNIEnv* env = NULL;
-    if (g_vm != NULL) (*g_vm)->GetEnv(g_vm, (void**) &env, JNI_VERSION_1_8);
-    if (!java_jvmti_allows(env, "AddCapabilities")) { InterlockedIncrement(&g_jvmtiBlocked); return JVMTI_ERROR_NOT_AVAILABLE; }
     return o_AddCapabilities(e, c);
 }
 
@@ -333,7 +471,7 @@ __declspec(dllexport) jstring JNICALL Java_sanctuary_agent_NativeLoader_diag(JNI
     char buf[512];
     snprintf(buf, sizeof(buf),
              "loaded=1 installed=%d code=%d jnitable{allow=%ld deny=%ld last=%s} "
-             "jvmti{gate=%d deny=%ld last=%s} vm=%s",
+             "jvmti{gate=%d deny=%ld last=%s} policy=c1c2 vm=%s",
              g_installed, g_install_code,
              (long) g_allowed, (long) g_blocked, g_last_site,
              g_gate_status, (long) g_jvmtiBlocked, g_last_jvmti_op,

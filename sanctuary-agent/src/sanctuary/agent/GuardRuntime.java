@@ -521,6 +521,24 @@ public final class GuardRuntime {
             if (target == null) {
                 return true;
             }
+            // C1（2026-12-01）：静态字段写。判据状态（PROTECTED/EXEMPT/SEALED_HEALTH）
+            // 都是 static；JNI 的 SetStatic*Field 直接改它们，不经过任何方法门。
+            // 只拦"我们自己包里的 static 字段"，其它类的静态写照常放行。
+            if (target instanceof Class<?> type) {
+                String name = type.getName();
+                if (name.startsWith("a_silly_cat.golems_arsenal.")
+                        || name.startsWith("sanctuary.agent.")) {
+                    if (trusted()) {
+                        return true;
+                    }
+                    nativeBlocked++;
+                    if (verbose && nativeBlocked <= 40) {
+                        log("[SanctuaryAgent] NATIVE-STATIC-DENIED " + site + " class=" + name);
+                    }
+                    return false;
+                }
+                return true;
+            }
             if (trusted() || !isExempt(target)) {
                 return true;
             }
@@ -1627,6 +1645,19 @@ public final class GuardRuntime {
             }
         }
         return NATIVE_DIAG;
+    }
+
+    /** C3：SelfGuard 的状态快照（mod 侧通过反射读）。 */
+    private static volatile String SELF_GUARD_STATUS = "selfpin=?";
+
+    public static void setSelfGuardStatus(String value) {
+        if (value != null && !value.isEmpty()) {
+            SELF_GUARD_STATUS = value;
+        }
+    }
+
+    public static String selfGuardStatus() {
+        return SELF_GUARD_STATUS;
     }
     public static void reflectSet(java.lang.reflect.Field field, Object target, Object value) {
         if (denyReflect(field, target, value)) {

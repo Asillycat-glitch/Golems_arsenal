@@ -1,23 +1,27 @@
 package sanctuary.jvmhook;
 
+import java.lang.instrument.ClassDefinition;
 import java.lang.instrument.Instrumentation;
+import java.io.InputStream;
+import a_silly_cat.golems_arsenal.guard.GuardProbe;
 import sanctuary.agent.GuardRuntime;
 import sanctuary.agent.NativeLoader;
 
 /**
- * 回答一个问题：**表门拒绝第三方 retransform 时，调用方到底看到什么？**
+ * 验证 C1/C2：
  *
- * <p>流程（普通 JVM，`-javaagent` 启动，无 Minecraft）：</p>
- * <ol>
- *   <li>{@code premain} 拿到真正的 {@link Instrumentation}；</li>
- *   <li>加载并安装我们的 DLL（表门装好，默认策略 = 拒绝）；</li>
- *   <li>调一次 {@code retransformClasses} → 观察抛什么/是否静默；</li>
- *   <li>把测试桩的策略翻成"允许"，再调一次 → 应当成功。</li>
- * </ol>
+ * <ul>
+ *   <li><b>C1 按目标类过滤</b>：普通类的 retransform 必须<b>照常成功</b>（不再一刀切拒绝）；</li>
+ *   <li><b>C1 覆盖守卫类</b>：`a_silly_cat/golems_arsenal/**` 的 retransform / redefine 被拒；</li>
+ *   <li><b>C2 静默拒绝</b>：拒绝时不抛异常（旧策略返回 JVMTI_ERROR_NOT_AVAILABLE，
+ *       调用方会吃到 java.lang.InternalError）。</li>
+ * </ul>
  *
- * <p>这样"会不会炸别人"就不是猜的：异常类型是实测输出。</p>
+ * <p>跑在普通 JVM（`-javaagent`），不需要 Minecraft。</p>
  */
 public final class RetransformAgent {
+
+    private static int failures;
 
     private RetransformAgent() {
     }
@@ -34,19 +38,81 @@ public final class RetransformAgent {
             System.out.println("[agent] install FAILED: " + t);
             return;
         }
-        attempt(inst, "deny");
+
+        byte[] guardBytes = guardBytes();
+        System.out.println("[agent] guard bytes=" + (guardBytes == null ? "null" : guardBytes.length));
+
+        // 1) C1：非守卫类必须照常转发
+        int normalBefore = NativeLoader.jvmtiBlocked();
+        retransform(inst, RetransformTarget.class, "normal-class");
+        check("normal retransform 未被拦",
+                NativeLoader.jvmtiBlocked() == normalBefore,
+                "blocked=" + NativeLoader.jvmtiBlocked());
+
+        // 2) C1+C2：守卫类 retransform 必须"成功返回但不生效"，且计数 +1
+        GuardRuntime.allowJvmti = false;
+        int guardBefore = NativeLoader.jvmtiBlocked();
+        retransform(inst, GuardProbe.class, "guard-class");
+        check("guard retransform 被静默拒绝",
+                NativeLoader.jvmtiBlocked() == guardBefore + 1,
+                "blocked=" + NativeLoader.jvmtiBlocked());
+
+        // 3) C1：守卫类 redefine 同样被拒
+        if (guardBytes != null) {
+            try {
+                inst.redefineClasses(new ClassDefinition(GuardProbe.class, guardBytes));
+                System.out.println("[agent] redefine(guard-class) OK (silent)");
+            } catch (Throwable t) {
+                System.out.println("[agent] redefine(guard-class) THREW " + t.getClass().getName());
+            }
+            check("guard redefine 被静默拒绝",
+                    NativeLoader.jvmtiBlocked() == guardBefore + 2,
+                    "blocked=" + NativeLoader.jvmtiBlocked());
+        }
+
+        // 4) 放行策略（trusted）下，守卫类应恢复可改
         GuardRuntime.allowJvmti = true;
-        attempt(inst, "allow");
+        int allowedBefore = NativeLoader.jvmtiBlocked();
+        retransform(inst, GuardProbe.class, "guard-allowed");
+        check("guard retransform 在 trusted 下放行",
+                NativeLoader.jvmtiBlocked() == allowedBefore,
+                "blocked=" + NativeLoader.jvmtiBlocked());
+
+        System.out.println("[agent] jvmtiBlocked=" + NativeLoader.jvmtiBlocked()
+                + " jnitableDenied=" + NativeLoader.blocked()
+                + " failures=" + failures);
+        System.out.println(failures == 0 ? "AGENT_TEST_OK" : "AGENT_TEST_FAILED");
     }
 
-    private static void attempt(Instrumentation inst, String phase) {
+    private static byte[] guardBytes() {
+        try (InputStream in = RetransformAgent.class.getResourceAsStream(
+                "/a_silly_cat/golems_arsenal/guard/GuardProbe.class")) {
+            return in == null ? null : in.readAllBytes();
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static void retransform(Instrumentation inst, Class<?> target, String phase) {
         try {
-            inst.retransformClasses(RetransformTarget.class);
-            System.out.println("[agent] retransform(" + phase + ") OK");
+            inst.retransformClasses(target);
+            System.out.println("[agent] retransform(" + phase + ") OK (silent)");
         } catch (Throwable t) {
             System.out.println("[agent] retransform(" + phase + ") THREW "
                     + t.getClass().getName()
                     + (t.getMessage() == null ? "" : ": " + t.getMessage()));
+            if (phase.startsWith("guard")) {
+                failures++;
+            }
+        }
+    }
+
+    private static void check(String name, boolean ok, String detail) {
+        if (ok) {
+            System.out.println("  PASS " + name);
+        } else {
+            failures++;
+            System.out.println("  FAIL " + name + "  (" + detail + ")");
         }
     }
 }

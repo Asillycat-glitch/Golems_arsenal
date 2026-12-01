@@ -95,6 +95,7 @@ $manifestPath = Join-Path $here 'test\out\agent-MANIFEST.MF'
     'Manifest-Version: 1.0'
     'Premain-Class: sanctuary.jvmhook.RetransformAgent'
     'Can-Retransform-Classes: true'
+    'Can-Redefine-Classes: true'
 ) | Set-Content -LiteralPath $manifestPath -Encoding ascii
 if (Test-Path -LiteralPath $agentJar) { Remove-Item -LiteralPath $agentJar -Force }
 & $jarexe --create --file $agentJar --manifest $manifestPath -C $outDir .
@@ -111,10 +112,13 @@ $aargs = @(
 )
 $agentOut = & $java @aargs 2>&1
 $agentOut | ForEach-Object { Write-Host $_ }
-if (-not ($agentOut -match 'retransform\(deny\) THREW')) {
-    throw 'agent test: 拒绝的 retransform 没有抛异常（策略可能没生效）'
+if (-not ($agentOut -match 'retransform\(normal-class\) OK')) {
+    throw 'agent test: 普通类的 retransform 没有成功（C1 应该放行）'
 }
-if (-not ($agentOut -match 'retransform\(allow\) OK')) {
-    throw 'agent test: 放行的 retransform 没有成功'
+if (-not ($agentOut -match 'retransform\(guard-class\) OK \(silent\)')) {
+    throw 'agent test: 守卫类的 retransform 没有静默返回（C2 应该返回 JVMTI_ERROR_NONE）'
+}
+if (-not ($agentOut -match 'AGENT_TEST_OK')) {
+    throw 'agent test: 断言失败（见上面的 FAIL 行）'
 }
 Write-Host 'TEST OK'
