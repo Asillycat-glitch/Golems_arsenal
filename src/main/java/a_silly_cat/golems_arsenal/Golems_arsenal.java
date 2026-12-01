@@ -40,6 +40,13 @@ public class Golems_arsenal {
         ModBlockEntities.register(modEventBus);
         ModItems.register(modEventBus);
         ModEntities.register(modEventBus);
+        // 2026-12-02：FuelBridge 顶层引用了 MEK 类型，不能标 @Mod.EventBusSubscriber
+        // （AutoEventSubscriber 会在构造期 Class.forName 它，纯净包里直接 NoClassDefFoundError）。
+        // 改成"装了 MEK 才注册"：类字面量只在 isLoaded 为真时解析。
+        if (net.minecraftforge.fml.ModList.get().isLoaded("mekanism")) {
+            net.minecraftforge.common.MinecraftForge.EVENT_BUS.register(
+                    a_silly_cat.golems_arsenal.tech.orbit.FuelBridge.class);
+        }
         // 火箭界面。注册本身不引用 MEK 的类，所以无条件注册是安全的；
         // 燃料槽里的 MEK 判断在 RocketFuels 里，那个类的加载受门控。
         a_silly_cat.golems_arsenal.tech.orbit.ModMenus.register(modEventBus);

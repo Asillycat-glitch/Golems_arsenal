@@ -272,6 +272,7 @@ public final class Config {
     public static final ForgeConfigSpec.ConfigValue<List<? extends String>> DAMAGE_ADMISSION_HANDLED_MODS;
     public static final ForgeConfigSpec.ConfigValue<List<? extends String>> DAMAGE_ADMISSION_HANDLED_DAMAGE_TYPES;
     public static final ForgeConfigSpec.ConfigValue<List<? extends String>> DAMAGE_ADMISSION_HANDLED_ITEMS;
+    public static final ForgeConfigSpec.BooleanValue ALLY_JUDGE;
     public static final ForgeConfigSpec SPEC;
 
     static {
@@ -850,6 +851,14 @@ public final class Config {
                 .defineList("handled_items",
                         List.of("fantasy_ending:fantasy_ending_sword"),
                         o -> o instanceof String);
+        BUILDER.pop();
+
+        // 2026-12-01：测试用开关（配置文件，不用启动参数）。
+        // ally_judge=false 时关掉 isAlliedTo 劫持，让攻击真正执行，
+        // 适用于要求"攻击必须执行"的测试规则。
+        BUILDER.push("test");
+        ALLY_JUDGE = BUILDER.comment("Hijack Entity#isAlliedTo so protected golems are never a valid target")
+                .define("ally_judge", true);
         BUILDER.pop();
 
         SPEC = BUILDER.build();

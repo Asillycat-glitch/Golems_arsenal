@@ -28,12 +28,21 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 @Mixin(AbstractGolemEntity.class)
 public abstract class EntityAllyMixin {
 
-    private static final boolean ENABLED =
-            !"false".equalsIgnoreCase(System.getProperty("sanctuary.allyjudge", "true"));
+    /** 配置文件优先（测试规则不允许用启动参数），系统属性留作临时开关。 */
+    private static boolean enabled() {
+        if ("false".equalsIgnoreCase(System.getProperty("sanctuary.allyjudge", "true"))) {
+            return false;
+        }
+        try {
+            return a_silly_cat.golems_arsenal.Config.ALLY_JUDGE.get();
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
 
     @Inject(method = "isAlliedTo", at = @At("HEAD"), cancellable = true)
     private void ga$allyToPlayers(Entity other, CallbackInfoReturnable<Boolean> cir) {
-        if (!ENABLED || !(other instanceof Player)) {
+        if (!enabled() || !(other instanceof Player)) {
             return;
         }
         try {

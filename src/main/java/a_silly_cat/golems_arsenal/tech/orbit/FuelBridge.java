@@ -28,7 +28,6 @@ import org.jetbrains.annotations.Nullable;
  * 并且<b>用 {@code ModList.isLoaded} 门控</b>——{@link RocketGasProvider} 引用 MEK 的类，
  * 它的加载必须推迟到确认装了 MEK 之后。
  */
-@Mod.EventBusSubscriber(modid = Golems_arsenal.MODID)
 public final class FuelBridge {
 
     private static final ResourceLocation GAS_ID =
