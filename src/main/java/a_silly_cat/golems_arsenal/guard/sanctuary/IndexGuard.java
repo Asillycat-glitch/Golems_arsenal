@@ -63,7 +63,18 @@ public final class IndexGuard {
             if (!protectedAlive(golem)) {
                 return false;
             }
-            Entity.RemovalReason reason = RemovalGuard.rawRemovalReason(entity);
+            // 2026-12-02：lookup 移除是"客户端还能不能拿到它"的总开关。
+        // 对手每 tick 直写 removalReason -> section manager 每 tick 摘索引 -> 我们补回，
+        // 中间那段窗口客户端看到的就是"实体不存在"（模型消失）。
+        // 所以对 lookup：受保护 + 账本存活 + 非正常生命周期 => 一律拒，不看 reason。
+        if (site != null && site.contains("Lookup")
+                && !RemovalGuard.isAllowedLifecycle(golem)) {
+            lookupBlocked++;
+            log(golem, "LOOKUP-DENIED site=" + site + " reason=" + RemovalGuard.rawRemovalReason(entity)
+                    + " ledger=" + HealthLedger.expectedOf(golem));
+            return true;
+        }
+        Entity.RemovalReason reason = RemovalGuard.rawRemovalReason(entity);
             if (RemovalGuard.isAllowedLifecycle(golem)) {
                 return false;
             }
@@ -103,7 +114,7 @@ public final class IndexGuard {
             if (!(entity instanceof AbstractGolemEntity<?, ?> golem) || !protectedAlive(golem)) {
                 return false;
             }
-            Entity.RemovalReason reason = RemovalGuard.rawRemovalReason(entity);
+        Entity.RemovalReason reason = RemovalGuard.rawRemovalReason(entity);
             boolean hostile;
             if (reason == null) {
                 hostile = HealthLedger.recentTamper(golem, 200) || SanctuaryScopes.inHurt(golem);
@@ -158,7 +169,7 @@ public final class IndexGuard {
             if (!protectedAlive(golem)) {
                 return false;
             }
-            Entity.RemovalReason reason = RemovalGuard.rawRemovalReason(entity);
+        Entity.RemovalReason reason = RemovalGuard.rawRemovalReason(entity);
             // 区块卸载/跨维度/玩家搬运的 NULL 回调是正常清理的一部分：
             // 这里不拿 isLoaded 判竞态，直接放行，否则可能在卸载边界把实体留成"还在 tick"。
             if (reason == Entity.RemovalReason.UNLOADED_TO_CHUNK
