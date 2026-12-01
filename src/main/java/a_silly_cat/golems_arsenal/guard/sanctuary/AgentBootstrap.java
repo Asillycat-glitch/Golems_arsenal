@@ -108,8 +108,10 @@ public final class AgentBootstrap {
             if (!loggedDisabled) {
                 loggedDisabled = true;
                 // 这里打印的是"文件里读到的值"，不再是 spec 默认值。
-                Golems_arsenal.LOGGER.info(
-                        "[Sanctuary] agent disabled by config (loaded=true, file value agent_enabled=false)");
+                // 2026-12-02：这条必须是 WARN —— 纯净包里默认 false，静默关掉后
+                // 字段门/JVMTI/native 全不在，测试会直接判"看不见了"，且日志里只有一行 INFO。
+                Golems_arsenal.LOGGER.warn(
+                        "[Sanctuary] agent DISABLED by config (agent_enabled=false): field gate / JVMTI / vault are INACTIVE, protection is mod-layer only");
             }
             return;
         }
