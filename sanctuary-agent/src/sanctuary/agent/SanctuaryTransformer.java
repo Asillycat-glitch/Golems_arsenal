@@ -62,8 +62,9 @@ public final class SanctuaryTransformer implements ClassFileTransformer {
      * <p>只放真正需要的类：{@code DataItem} 的血格值。加别的类之前先确认
      * 它的字段写不会被原版自己频繁触发（否则会误伤正常逻辑）。</p>
      */
-    private static final java.util.Set<String> VANILLA_FIELD_CLASSES = java.util.Set.of(
-            "net/minecraft/network/syncher/SynchedEntityData$DataItem");
+    private static final java.util.Set<String> VANILLA_FIELD_CLASSES = java.util.Set.of();
+    // 2026-12-01 去重：DataItem.f_135391_ 不再走这里 —— 由 DataItemFieldGate 统一接管
+    // （策略是"只拦下降"，允许治疗；两者同时存在会变成两套策略互相覆盖）。
 
     static {
         // 血量所在槽
