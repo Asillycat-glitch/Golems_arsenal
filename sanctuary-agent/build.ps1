@@ -104,9 +104,9 @@ $javacCode = $LASTEXITCODE
 $javacOut | Select-Object -First 40 | ForEach-Object { Write-Host $_ }
 if ($javacCode -ne 0) { throw "javac failed ($javacCode)" }
 
-# 1) bootstrap stub: GuardRuntime + Quarantine (nested classes included).
+# 1) bootstrap stub: GuardRuntime 的全部嵌套类 + Quarantine（nested classes included）。
 New-Item -ItemType Directory -Force -Path (Join-Path $stubStage 'sanctuary\agent') | Out-Null
-Copy-Item -LiteralPath (Join-Path $classes 'sanctuary\agent\GuardRuntime.class') -Destination (Join-Path $stubStage 'sanctuary\agent') -Force
+Copy-Item -Path (Join-Path $classes 'sanctuary\agent\GuardRuntime*.class') -Destination (Join-Path $stubStage 'sanctuary\agent') -Force
 Copy-Item -Path (Join-Path $classes 'sanctuary\agent\Quarantine*.class') -Destination (Join-Path $stubStage 'sanctuary\agent') -Force
 if (Test-Path $stubJar) { Remove-Item -LiteralPath $stubJar -Force }
 & $jar --create --file $stubJar -C $stubStage .

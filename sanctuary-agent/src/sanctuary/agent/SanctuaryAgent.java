@@ -58,6 +58,12 @@ public final class SanctuaryAgent {
         if (!GuardRuntime.beginStart()) { GuardRuntime.log("[SanctuaryAgent] already started, skip"); return; }
 instrumentation = inst;
         appendBootstrapStub(inst);
+        if (!stubComplete()) {
+            // 2026-12-01 事故：stub 少一个嵌套类时，armWatch/pushTargets/protect 全部半失效，
+            // 看起来"装了"，实际门没开。这里宁可整体不启动，也不留半开状态。
+            System.err.println("[SanctuaryAgent] STUB-INCOMPLETE: agent disabled");
+            return;
+        }
         Properties props = Config.load(args);
         GuardRuntime.init(props);
         // 2026-12-01：字段级直写门的偏移。DataItem 在 mod 的类加载器里，bootstrap 看不到它，
@@ -726,6 +732,25 @@ instrumentation = inst;
             GuardRuntime.log("[SanctuaryAgent] retransform rejected (unmodifiable): " + e.getMessage());
         } catch (Throwable t) {
             GuardRuntime.log("[SanctuaryAgent] retransform failed: " + t);
+        }
+    }
+
+    /**
+     * 2026-12-01：bootstrap stub 完整性自检。
+     *
+     * <p>bootstrap 层只放 GuardRuntime + Quarantine；它们的<b>嵌套类</b>必须一起进 stub，
+     * 否则运行期会出现 {@code NoClassDefFoundError: GuardRuntime$UuidVault} —— 表现是
+     * armWatch/protect 全部半失效，但日志里看起来"已经装上了"。</p>
+     */
+    private static boolean stubComplete() {
+        try {
+            ClassLoader loader = GuardRuntime.class.getClassLoader();
+            Class.forName("sanctuary.agent.GuardRuntime$UuidVault", false, loader);
+            GuardRuntime.log("[SanctuaryAgent] bootstrap stub ok (nested classes visible)");
+            return true;
+        } catch (Throwable t) {
+            System.err.println("[SanctuaryAgent] STUB-INCOMPLETE: " + t);
+            return false;
         }
     }
 
