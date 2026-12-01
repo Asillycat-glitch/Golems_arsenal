@@ -73,6 +73,17 @@ public final class AgentBridge {
         }
     }
 
+    /** 2026-12-01：字段级直写门拦下了多少次"把血量写低"。 */
+    public static String dataItemDenied() {
+        try {
+            Class<?> runtime = Class.forName("sanctuary.agent.GuardRuntime");
+            Object n = runtime.getMethod("dataItemDenied").invoke(null);
+            return n instanceof Number num ? String.valueOf(num.longValue()) : "?";
+        } catch (Throwable ignored) {
+            return "agent=off";
+        }
+    }
+
     /** 2026-12-01：把受保护傀儡的血格 DataItem 登记给 agent 的直写门（只登记 → 只有它会拦）。 */
     public static void protectDataItem(Object item) {
         if (item == null) {

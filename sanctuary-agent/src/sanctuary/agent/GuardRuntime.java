@@ -2712,6 +2712,77 @@ public final class GuardRuntime {
         return item != null && PROTECTED_DATA_ITEMS.contains(item);
     }
 
+    // ---- 字段级直写门（2026-12-01） ----
+    //
+    // DataItemFieldGate 把 DataItem.f_135391_ 的 PUTFIELD 换成 writeDataItemValue(...)。
+    // 判据只拦"已登记血格 + 值在下降"：上升/治疗照写；我们自己的修复走反射，不经过这里。
+    private static final sun.misc.Unsafe UNSAFE = resolveUnsafe();
+    private static volatile long DATA_ITEM_OFFSET = -1;
+    private static long dataItemDenied;
+
+    private static sun.misc.Unsafe resolveUnsafe() {
+        try {
+            return sun.misc.Unsafe.getUnsafe();
+        } catch (Throwable t) {
+            try {
+                java.lang.reflect.Field f = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
+                f.setAccessible(true);
+                return (sun.misc.Unsafe) f.get(null);
+            } catch (Throwable t2) {
+                return null;
+            }
+        }
+    }
+
+    /** agent 启动时把 DataItem#f_135391_ 的偏移交给门（bootstrap 层自己看不到原版类）。 */
+    public static void setDataItemField(java.lang.reflect.Field field) {
+        try {
+            if (field != null && UNSAFE != null) {
+                DATA_ITEM_OFFSET = UNSAFE.objectFieldOffset(field);
+                log("[SanctuaryAgent] dataitem field offset=" + DATA_ITEM_OFFSET);
+            }
+        } catch (Throwable t) {
+            log("[SanctuaryAgent] dataitem field offset failed: " + t);
+        }
+    }
+
+    public static long dataItemDenied() {
+        return dataItemDenied;
+    }
+
+    /**
+     * PUTFIELD 替身（栈序 [objectref, value] → 参数 (item, value)）。
+     *
+     * @param item  DataItem 实例
+     * @param value 即将写入的 boxed Float（泛型擦除后是 Object）
+     */
+    public static void writeDataItemValue(Object item, Object value) {
+        if (item == null) {
+            return;
+        }
+        long offset = DATA_ITEM_OFFSET;
+        sun.misc.Unsafe unsafe = UNSAFE;
+        if (offset < 0 || unsafe == null) {
+            return;
+        }
+        try {
+            if (!trusted() && value instanceof Float next && isProtectedDataItem(item)) {
+                Object current = unsafe.getObject(item, offset);
+                float now = current instanceof Float f ? f : 0.0F;
+                if (next < now) {
+                    dataItemDenied++;
+                    if (verbose && dataItemDenied <= 20) {
+                        log("[SanctuaryAgent] DATAITEM-DENIED " + now + " -> " + next
+                                + " n=" + dataItemDenied);
+                    }
+                    return;
+                }
+            }
+            unsafe.putObject(item, offset, value);
+        } catch (Throwable ignored) {
+        }
+    }
+
     private static boolean isContainerField(String name) {
         return "f_156807_".equals(name) || "f_156808_".equals(name)
                 || "f_157491_".equals(name) || "f_156852_".equals(name)

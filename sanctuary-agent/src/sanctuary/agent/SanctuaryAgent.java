@@ -60,6 +60,21 @@ instrumentation = inst;
         appendBootstrapStub(inst);
         Properties props = Config.load(args);
         GuardRuntime.init(props);
+        // 2026-12-01：字段级直写门的偏移。DataItem 在 mod 的类加载器里，bootstrap 看不到它，
+        // 所以这里解析好 Field、算出 Unsafe offset 交给 GuardRuntime。
+        try {
+            ClassLoader modLoader = GuardRuntime.modLoader();
+            if (modLoader == null) {
+                modLoader = Thread.currentThread().getContextClassLoader();
+            }
+            Class<?> dataItem = Class.forName(
+                    "net.minecraft.network.syncher.SynchedEntityData$DataItem", false, modLoader);
+            java.lang.reflect.Field valueField = dataItem.getDeclaredField("f_135391_");
+            valueField.setAccessible(true);
+            GuardRuntime.setDataItemField(valueField);
+        } catch (Throwable t) {
+            GuardRuntime.log("[SanctuaryAgent] DATAITEM-GATE-INIT-FAILED " + t);
+        }
         scrubber = new Scrubber(inst, 2000);
         scrubber.start();
         GuardRuntime.log("[SanctuaryAgent] scrubber started");
@@ -385,6 +400,19 @@ instrumentation = inst;
                         && inst.isModifiableClass(c)) {
                     batch.add(c);
                 }
+            }
+            // 2026-12-01：DataItem 可能早于 agent 加载，补打一次，字段写门才会生效。
+            try {
+                ClassLoader modLoader = GuardRuntime.modLoader();
+                if (modLoader == null) {
+                    modLoader = Thread.currentThread().getContextClassLoader();
+                }
+                Class<?> dataItem = Class.forName(
+                        "net.minecraft.network.syncher.SynchedEntityData$DataItem", false, modLoader);
+                if (dataItem != null && inst.isModifiableClass(dataItem)) {
+                    batch.add(dataItem);
+                }
+            } catch (Throwable ignored) {
             }
             if (batch.isEmpty()) {
                 GuardRuntime.log("[SanctuaryAgent] body-replace: no loaded target yet");

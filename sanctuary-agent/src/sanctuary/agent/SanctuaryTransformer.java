@@ -538,6 +538,19 @@ public final class SanctuaryTransformer implements ClassFileTransformer {
         if (pinned != null) {
             return pinned;
         }
+        // 2026-12-01：字段级直写门。只改一个类、一条 PUTFIELD，不引入分支/不改 frames。
+        if (DataItemFieldGate.TARGET.equals(className)) {
+            try {
+                byte[] gated = DataItemFieldGate.apply(classfileBuffer);
+                if (gated != classfileBuffer) {
+                    GuardRuntime.log("[SanctuaryAgent] DATAITEM-GATE applied");
+                }
+                return gated;
+            } catch (Throwable t) {
+                GuardRuntime.log("[SanctuaryAgent] DATAITEM-GATE-FAILED " + t);
+                return null;
+            }
+        }
         // 2026-11-28：JDK 反射门。
         // AV 的 EntityRemover 用 Method.invoke 找 "sethealth"、用 Field.setBoolean 改所有布尔字段，
         // mixin 完全看不见。这两类调用只可能经过 Method.invoke / Field.set*，所以在这两个 JDK

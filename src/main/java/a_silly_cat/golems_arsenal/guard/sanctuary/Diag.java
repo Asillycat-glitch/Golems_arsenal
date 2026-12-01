@@ -37,7 +37,7 @@ public final class Diag {
         row(sb, "flagguard", FlagGuard.statusLine());
         row(sb, "motionguard", MotionGuard.statusLine());
         row(sb, "saveddata", SavedDataGuard.statusLine());
-        row(sb, "dataitem", AgentBridge.dataItemCount());
+        row(sb, "dataitem", AgentBridge.dataItemCount() + " denied=" + AgentBridge.dataItemDenied());
         row(sb, "native", AgentBridge.nativeStatusLine());
         row(sb, "jvmtiDenied", jvmtiDenied());
         row(sb, "jvmtiSites", jvmtiSites());
