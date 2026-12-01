@@ -3,6 +3,7 @@ package a_silly_cat.golems_arsenal.guard.sanctuary;
 import a_silly_cat.golems_arsenal.Config;
 import a_silly_cat.golems_arsenal.Golems_arsenal;
 import a_silly_cat.golems_arsenal.guard.HealthLedger;
+import a_silly_cat.golems_arsenal.guard.client.ClientAuthority;
 import dev.xkmc.modulargolems.content.entity.common.AbstractGolemEntity;
 import net.minecraft.world.entity.Entity;
 
@@ -34,6 +35,8 @@ public final class RemovalGuard {
     private static long rejected;
     private static long allowed;
     private static long resurrected;
+    /** 客户端拦下的移除次数（toaru 的 gungnir_death 主通道）。 */
+    private static long clientBlocked;
     private static volatile SanctuaryMode override;
 
     private RemovalGuard() {
@@ -63,7 +66,25 @@ public final class RemovalGuard {
         if (!(entity instanceof AbstractGolemEntity<?, ?> golem)) {
             return true;
         }
-        if (entity.level().isClientSide || golem.getOwnerUUID() == null) {
+        // 2026-12-01：客户端分支。toaru 的 gungnir_death(removed=true) 是在客户端
+        // 直接调 ClientLevel#removeEntity → Entity#setRemoved + onRemovedFromWorld，
+        // 服务端拦得再干净，这里不拦模型照样消失。
+        // 判据只认"服务端此刻还把这只傀儡列在受保护名单里"（ClientAuthority 由我们的包同步），
+        // 不在名单里（真死/回收/跨维度）一律放行，避免留幽灵。
+        if (entity.level().isClientSide) {
+            if (ClientAuthority.isProtected(entity)
+                    && (reason == Entity.RemovalReason.KILLED
+                        || reason == Entity.RemovalReason.DISCARDED)) {
+                ClientAuthority.noteBlocked();
+                if (clientBlocked++ < 5) {
+                    Golems_arsenal.LOGGER.info("[Sanctuary] client_remove_blocked uuid={} reason={}",
+                            entity.getUUID(), reason);
+                }
+                return false;
+            }
+            return true;
+        }
+        if (golem.getOwnerUUID() == null) {
             return true;
         }
         SanctuaryMode mode = mode();
@@ -540,6 +561,7 @@ public final class RemovalGuard {
                 + " allowed=" + allowed
                 + " wouldReject=" + wouldReject
                 + " rejected=" + rejected
+                + " clientBlocked=" + clientBlocked
                 + " recoveryWindows=" + RECOVERY_AT.size();
     }
 

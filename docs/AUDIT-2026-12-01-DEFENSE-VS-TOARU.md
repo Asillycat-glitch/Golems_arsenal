@@ -301,3 +301,22 @@ else performExecution(...)                                        // 真终止�
 
 > 本轮只做了第 1 项的前置：把 native 侧从"不可构建/不可测试/无 diag"变成
 > `build.ps1 + test.ps1 + /ga guard diag`。见 `docs/NATIVE-JVMHOOK-2026-12-01.md`。
+
+## D2. 2026-12-01 晚：第 2 项已落地（客户端权威名单）
+
+toaru 的 `toaru:gungnir_death(removed=true)` 是在**客户端**直接调
+`ClientLevel#removeEntity`，服务端门一个都不经过。现在补上：
+
+| 件 | 作用 |
+|---|---|
+| `guard/client/ClientAuthority` | 客户端只读名单（UUID 集合）+ `blocked` 计数 |
+| `network/ClientboundProtectRosterPacket`（id 6） | 服务端每 40 tick 全量推一次，登录时立即推 |
+| `guard/client/ProtectRosterPublisher` | 名单来源 `Anchor.liveSnapshot()` 里有主、非客户端的傀儡 |
+| `RemovalGuard.allow` 客户端分支 | 名单内 + `KILLED/DISCARDED` → 拒绝（`client_remove_blocked` 计 5 条） |
+| `EntityIsRemovedGuardMixin` / `EntityOnRemovedGuardMixin` | 客户端读侧同步撒谎/取消 `onRemovedFromWorld` |
+
+判据是"**服务端此刻还认为它活着**"（名单），不是"有主"——真死/回收/跨维度时名单里没有它，照常移除，不留幽灵。
+
+> 已知边界：名单有 ~2 秒（40 tick）的滞后；真死时可能短暂幽灵。
+> 下一项（D3）= 把守卫里的 `isRemoved()/getRemovalReason()/isDeadOrDying()` 换成 raw 字段/账本，
+> 防止对手用 `@WrapMethod` 对我们撒谎。

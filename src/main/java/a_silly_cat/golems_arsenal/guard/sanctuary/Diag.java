@@ -42,6 +42,7 @@ public final class Diag {
         row(sb, "jvmtiDenied", jvmtiDenied());
         row(sb, "jvmtiSites", jvmtiSites());
         row(sb, "selfGuard", selfGuardStatus());
+        row(sb, "clientRoster", a_silly_cat.golems_arsenal.guard.client.ClientAuthority.statusLine());
         row(sb, "worldIndex", "n/a (WorldIndexGuard 未回填)");
         return sb.toString();
     }

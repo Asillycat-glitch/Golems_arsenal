@@ -4,6 +4,7 @@ import a_silly_cat.golems_arsenal.Golems_arsenal;
 import a_silly_cat.golems_arsenal.network.ClientboundComboPacket;
 import a_silly_cat.golems_arsenal.network.ClientboundFlipPacket;
 import a_silly_cat.golems_arsenal.network.ClientboundETankPacket;
+import a_silly_cat.golems_arsenal.network.ClientboundProtectRosterPacket;
 import a_silly_cat.golems_arsenal.network.ClientboundShieldPacket;
 import a_silly_cat.golems_arsenal.network.ClientboundStancePacket;
 import a_silly_cat.golems_arsenal.network.ServerboundAuthorizePacket;
@@ -39,5 +40,8 @@ public final class ModNetwork {
         CHANNEL.registerMessage(5, ClientboundComboPacket.class,
                 ClientboundComboPacket::encode, ClientboundComboPacket::decode,
                 ClientboundComboPacket::handle);
+        CHANNEL.registerMessage(6, ClientboundProtectRosterPacket.class,
+                ClientboundProtectRosterPacket::encode, ClientboundProtectRosterPacket::decode,
+                ClientboundProtectRosterPacket::handle);
     }
 }

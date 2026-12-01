@@ -1,5 +1,6 @@
 package a_silly_cat.golems_arsenal.mixin;
 
+import a_silly_cat.golems_arsenal.guard.client.ClientAuthority;
 import a_silly_cat.golems_arsenal.guard.sanctuary.RemovalGuard;
 import net.minecraft.world.entity.Entity;
 import org.spongepowered.asm.mixin.Mixin;
@@ -26,14 +27,16 @@ public abstract class EntityIsRemovedGuardMixin {
 
     @Inject(method = "isRemoved", at = @At("HEAD"), cancellable = true)
     private void ga$guardIsRemoved(CallbackInfoReturnable<Boolean> cir) {
-        if (RemovalGuard.ledgerAlive((Entity) (Object) this)) {
+        Entity entity = (Entity) (Object) this;
+        if (RemovalGuard.ledgerAlive(entity) || ClientAuthority.isProtected(entity)) {
             cir.setReturnValue(false);
         }
     }
 
     @Inject(method = "getRemovalReason", at = @At("HEAD"), cancellable = true)
     private void ga$guardRemovalReason(CallbackInfoReturnable<Entity.RemovalReason> cir) {
-        if (RemovalGuard.ledgerAlive((Entity) (Object) this)) {
+        Entity entity = (Entity) (Object) this;
+        if (RemovalGuard.ledgerAlive(entity) || ClientAuthority.isProtected(entity)) {
             cir.setReturnValue(null);
         }
     }

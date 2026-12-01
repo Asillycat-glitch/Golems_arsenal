@@ -1,5 +1,6 @@
 package a_silly_cat.golems_arsenal.mixin;
 
+import a_silly_cat.golems_arsenal.guard.client.ClientAuthority;
 import a_silly_cat.golems_arsenal.guard.sanctuary.Sanctuary;
 import net.minecraft.world.entity.Entity;
 import org.spongepowered.asm.mixin.Mixin;
@@ -23,7 +24,13 @@ public abstract class EntityOnRemovedGuardMixin {
 
     @Inject(method = "onRemovedFromWorld", at = @At("HEAD"), cancellable = true)
     private void ga$guardOnRemoved(CallbackInfo ci) {
-        if (Sanctuary.blockExternalClear((Entity) (Object) this, "Entity.onRemovedFromWorld")) {
+        Entity entity = (Entity) (Object) this;
+        if (entity.level().isClientSide && ClientAuthority.isProtected(entity)) {
+            ClientAuthority.noteBlocked();
+            ci.cancel();
+            return;
+        }
+        if (Sanctuary.blockExternalClear(entity, "Entity.onRemovedFromWorld")) {
             ci.cancel();
         }
     }
