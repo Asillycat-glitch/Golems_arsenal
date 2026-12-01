@@ -529,6 +529,23 @@ instrumentation = inst;
     }
 
     /** 由 mod 层在服务端启动完成后调用（反射入口），避免加载期重定义。 */
+    /** 2026-12-01：按名字在已加载类里找 DataItem，再用统一入口（trust 作用域）补打。 */
+    private static void retransformDataItem(Instrumentation inst) {
+        try {
+            for (Class<?> loaded : inst.getAllLoadedClasses()) {
+                if (loaded != null
+                        && "net.minecraft.network.syncher.SynchedEntityData$DataItem".equals(loaded.getName())
+                        && inst.isModifiableClass(loaded)) {
+                    retransform(inst, loaded);
+                    GuardRuntime.log("[SanctuaryAgent] DATAITEM-GATE world-ready retransform");
+                    return;
+                }
+            }
+        } catch (Throwable t) {
+            GuardRuntime.log("[SanctuaryAgent] DATAITEM-GATE world-ready retransform failed: " + t);
+        }
+    }
+
     public static void armWatch() {
         if (watchArmed) {
             return;
@@ -547,6 +564,10 @@ instrumentation = inst;
         }
         Instrumentation inst = instrumentation;
         if (inst != null) {
+            // 2026-12-01：世界就绪后再补打一次 DataItem。
+            // 这时 Mixin 与其它 mod 的 transformer 都已注册完，逆序调用下我们最后执行。
+            // C1 只拒我们自己包里的类，原版 DataItem 不在拒绝范围，这次 retransform 不会被自己挡。
+            retransformDataItem(inst);
             // startRetransformWatch(inst);  // 打架：它 150ms 就 burst，我们追不上，先关
             // startFastRegate(inst);       // 打架：同上
             // startVanillaRegate(inst);    // 打架：同上

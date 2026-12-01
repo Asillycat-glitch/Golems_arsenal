@@ -38,6 +38,7 @@ public final class Diag {
         row(sb, "motionguard", MotionGuard.statusLine());
         row(sb, "saveddata", SavedDataGuard.statusLine());
         row(sb, "dataitem", AgentBridge.dataItemCount() + " denied=" + AgentBridge.dataItemDenied());
+        row(sb, "fieldGate", fieldGate());
         row(sb, "native", AgentBridge.nativeStatusLine());
         row(sb, "jvmtiDenied", jvmtiDenied());
         row(sb, "jvmtiSites", jvmtiSites());
@@ -90,6 +91,17 @@ public final class Diag {
         try {
             Class<?> runtime = Class.forName("sanctuary.agent.GuardRuntime");
             Object value = runtime.getMethod("vaultStatusLine").invoke(null);
+            return value == null ? "?" : String.valueOf(value);
+        } catch (Throwable ignored) {
+            return "agent=off";
+        }
+    }
+
+    /** 字段门计数：applied / still / reapplied（只记技术事实）。 */
+    private static String fieldGate() {
+        try {
+            Class<?> runtime = Class.forName("sanctuary.agent.GuardRuntime");
+            Object value = runtime.getMethod("gateLine").invoke(null);
             return value == null ? "?" : String.valueOf(value);
         } catch (Throwable ignored) {
             return "agent=off";

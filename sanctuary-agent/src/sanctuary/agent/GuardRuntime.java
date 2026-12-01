@@ -2775,6 +2775,33 @@ public final class GuardRuntime {
         return DATA_ITEM_OFFSET;
     }
 
+    // ---- 字段门计数（2026-12-01）：只记技术事实，不含任何 mod 身份 ----
+    private static final java.util.Map<String, java.util.concurrent.atomic.AtomicLong> GATE_COUNTS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    public static void noteGate(String kind) {
+        if (kind == null) {
+            return;
+        }
+        GATE_COUNTS.computeIfAbsent(kind, k -> new java.util.concurrent.atomic.AtomicLong()).incrementAndGet();
+    }
+
+    public static String gateLine() {
+        if (GATE_COUNTS.isEmpty()) {
+            return "gate{applied=0 still=0 reapplied=0}";
+        }
+        StringBuilder sb = new StringBuilder("gate{");
+        boolean first = true;
+        for (java.util.Map.Entry<String, java.util.concurrent.atomic.AtomicLong> e : GATE_COUNTS.entrySet()) {
+            if (!first) {
+                sb.append(' ');
+            }
+            sb.append(e.getKey().toLowerCase(java.util.Locale.ROOT)).append('=').append(e.getValue().get());
+            first = false;
+        }
+        return sb.append('}').toString();
+    }
+
     // ---- 卡死取证（2026-12-01） ----
     //
     // 21:19 那一局"卡死"没留下任何线程栈：agent 日志被缓冲、游戏也没崩到 hs_err。

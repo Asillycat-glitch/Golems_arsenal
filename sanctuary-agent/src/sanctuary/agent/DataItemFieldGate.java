@@ -71,4 +71,24 @@ public final class DataItemFieldGate {
         reader.accept(visitor, 0);
         return changed[0] ? writer.toByteArray() : bytes;
     }
+
+    /**
+     * 2026-12-01：字节里是否已经有我们的门（用于自校验/自愈）。
+     *
+     * <p>只看"常量池里有没有 {@code writeDataItemValue} 这个符号"——这是技术事实，
+     * 不涉及任何 mod 身份。命中说明上一次 transform 的产物还在；没命中而字段写又回来了，
+     * 就说明有人把我们覆盖掉了。</p>
+     */
+    public static boolean containsGate(byte[] bytes) {
+        if (bytes == null || bytes.length == 0) {
+            return false;
+        }
+        try {
+            // 常量池里的方法名是 UTF-8 明文字符串；整类只有几 KB，直接扫。
+            String text = new String(bytes, java.nio.charset.StandardCharsets.ISO_8859_1);
+            return text.contains(METHOD);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
 }

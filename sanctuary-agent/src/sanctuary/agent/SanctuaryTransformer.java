@@ -365,6 +365,8 @@ public final class SanctuaryTransformer implements ClassFileTransformer {
 
     private final Map<String, Rule> rules = new HashMap<>();
     private final boolean patchObjectReturns;
+    /** 字段门是否已经成功套过一次（用于区分"首次应用"与"被别人覆盖后重套"）。 */
+    private static volatile boolean gateAppliedOnce;
     /** 真正改过字节的类（internal name）；后续重转只碰这批。 */
     private static final Set<String> MODIFIED_CLASSES = ConcurrentHashMap.newKeySet();
     /** 已经打过 patch 日志的类（重打时不重复刷屏）。 */
@@ -553,9 +555,21 @@ public final class SanctuaryTransformer implements ClassFileTransformer {
                         GuardRuntime.log("[SanctuaryAgent] DATAITEM-FIELD-LOOKUP-FAILED " + t);
                     }
                 }
+                boolean inputHasGate = DataItemFieldGate.containsGate(classfileBuffer);
                 byte[] gated = DataItemFieldGate.apply(classfileBuffer);
                 if (gated != classfileBuffer) {
-                    GuardRuntime.log("[SanctuaryAgent] DATAITEM-GATE applied");
+                    if (gateAppliedOnce && !inputHasGate) {
+                        // 之前套过、这次送来的字节里却没有我们的调用 = 上一位把我们覆盖了。
+                        // apply() 已经重新套上（幂等），这里记账。
+                        GuardRuntime.noteGate("REAPPLIED");
+                        GuardRuntime.log("[SanctuaryAgent] DATAITEM-GATE-REAPPLIED (was overwritten)");
+                    } else {
+                        GuardRuntime.noteGate("APPLIED");
+                        GuardRuntime.log("[SanctuaryAgent] DATAITEM-GATE applied");
+                    }
+                    gateAppliedOnce = true;
+                } else if (inputHasGate) {
+                    GuardRuntime.noteGate("STILL");
                 }
                 return gated;
             } catch (Throwable t) {
