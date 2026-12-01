@@ -130,6 +130,13 @@ public final class Sanctuary {
             return;
         }
         try {
+            // 2026-12-02：被拦下的移除也会触发 LeaveLevel。这时实体还活着，
+            // 注销血格登记等于把字段门关掉（纯净包那一局 dataitem 1 -> 0 后 raw 立刻被写成 0）。
+            if (protectedGolem(golem) && !RemovalGuard.isAllowedLifecycle(golem)
+                    && !HealthLedger.observedDeath(golem)) {
+                Golems_arsenal.LOGGER.warn("[Sanctuary] dataitem kept on leave uuid={} (entity still live)", golem.getUUID());
+                return;
+            }
             AgentBridge.forgetDataItem(
                     a_silly_cat.golems_arsenal.compat.artifact.DamageAdmission.healthItemOfRaw(golem));
         } catch (Throwable ignored) {
