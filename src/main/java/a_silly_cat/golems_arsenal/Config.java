@@ -252,6 +252,8 @@ public final class Config {
      * 账本仍然照常跑，只是不再把傀儡压成哑投影。</p>
      */
     public static final ForgeConfigSpec.EnumValue<a_silly_cat.golems_arsenal.guard.sanctuary.ProjectionMode> SANCTUARY_PROJECTION;
+    public static final ForgeConfigSpec.BooleanValue SANCTUARY_NBT_SCRUB;
+    public static final ForgeConfigSpec.BooleanValue SANCTUARY_SAVEDDATA_SCRUB;
     /**
      * fantasy_ending 的 EntityActuallyHurt 会把真实血量写到 DATA_HEALTH_ID，但 Modular Golems
      * 的 guardedData 仍停在旧值；开启后，玩家傀儡的 guardedData 会在持续不一致时向下同步到
@@ -817,8 +819,14 @@ public final class Config {
                 .define("hard_lock", true);
         SANCTUARY_LOCK_INTERVAL = BUILDER.comment("Hard lock check interval in ticks. 1 = every tick (smallest chance of a client-visible empty-health frame).")
                 .defineInRange("hard_lock_interval", 1, 1, 20);
+        // 2026-12-02：会写存档的两个开关，默认关。
+        // 打开前先读 docs 里"卸载体检"一节：它们会改动实体 NBT / 世界 SavedData。
+        SANCTUARY_NBT_SCRUB = BUILDER.comment("Delete UUID-like keys from a protected golem's persistentData on join. Persisted to the save, so it can erase other mods' data.")
+                .define("nbt_scrub", false);
+        SANCTUARY_SAVEDDATA_SCRUB = BUILDER.comment("Remove protected UUIDs from every SavedData collection in the level and mark it dirty. Persisted to the save.")
+                .define("saveddata_scrub", false);
         SANCTUARY_PROJECTION = BUILDER.comment("Dumb projection mode. SEALED (default) is the test state: all damage, all interaction and all drops are refused, the golem is invulnerable and has no AI - no back doors, so a blocked hit and an opened hole look different in the log. NORMAL keeps the golem playable; Anchor snapshots, the write gates, the removal guard and the ledger keep running in both modes.")
-                .defineEnum("projection_mode", a_silly_cat.golems_arsenal.guard.sanctuary.ProjectionMode.SEALED);
+                .defineEnum("projection_mode", a_silly_cat.golems_arsenal.guard.sanctuary.ProjectionMode.NORMAL);
         BUILDER.pop();
 
         BUILDER.push("compat");

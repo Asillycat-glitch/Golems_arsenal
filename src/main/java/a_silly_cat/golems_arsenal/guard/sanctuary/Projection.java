@@ -45,6 +45,9 @@ public final class Projection {
     /** 封印前的状态，切回 NORMAL 时原样还原，避免留下无敌/无 AI。 */
     private static final Map<UUID, SealedState> SEALED_STATE = new ConcurrentHashMap<>();
     private static final String SEALED_KEY = "GolemsArsenalProjectionSealed";
+    /** 封印前的原值，跟着实体 NBT 走，重启/卸载后能精确还原。 */
+    private static final String PRIOR_NOAI_KEY = "GolemsArsenalProjectionPriorNoAi";
+    private static final String PRIOR_INVULN_KEY = "GolemsArsenalProjectionPriorInvulnerable";
 
     private record SealedState(boolean invulnerable, boolean noAi) {
     }
@@ -116,6 +119,8 @@ public final class Projection {
                     : new SealedState(golem.isInvulnerable(),
                     self instanceof Mob mob && mob.isNoAi());
             SEALED_STATE.putIfAbsent(golem.getUUID(), prior);
+            golem.getPersistentData().putBoolean(PRIOR_NOAI_KEY, prior.noAi());
+            golem.getPersistentData().putBoolean(PRIOR_INVULN_KEY, prior.invulnerable());
             golem.getPersistentData().putBoolean(SEALED_KEY, true);
             if (!golem.isInvulnerable()) {
                 golem.setInvulnerable(true);
@@ -150,7 +155,18 @@ public final class Projection {
                 return;
             }
             SealedState prior = SEALED_STATE.remove(id);
+            if (prior == null) {
+                // 重启后内存状态没了：用封印前写进 NBT 的原值。
+                try {
+                    prior = new SealedState(
+                            golem.getPersistentData().getBoolean(PRIOR_INVULN_KEY),
+                            golem.getPersistentData().getBoolean(PRIOR_NOAI_KEY));
+                } catch (Throwable ignored) {
+                }
+            }
             golem.getPersistentData().remove(SEALED_KEY);
+            golem.getPersistentData().remove(PRIOR_NOAI_KEY);
+            golem.getPersistentData().remove(PRIOR_INVULN_KEY);
             boolean invulnerable = prior != null && prior.invulnerable();
             if (golem.isInvulnerable() != invulnerable) {
                 golem.setInvulnerable(invulnerable);
@@ -162,6 +178,36 @@ public final class Projection {
                     mob.setNoAi(noAi);
                 }
             }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 2026-12-02：加载时自愈。
+     * 上一局若是 SEALED（默认曾是 SEALED），NoAI/Invulnerable 会写进实体 NBT；
+     * 卸载 mod 或改回 NORMAL 后没人解封，傀儡就永久冻结。这里在进世界时主动还原。
+     */
+    public static void repairLegacySeal(AbstractGolemEntity<?, ?> golem) {
+        try {
+            if (golem == null || golem.level() == null || golem.level().isClientSide) {
+                return;
+            }
+            if (!golem.getPersistentData().getBoolean(SEALED_KEY)) {
+                return;
+            }
+            ProjectionMode mode;
+            try {
+                mode = a_silly_cat.golems_arsenal.Config.SANCTUARY_PROJECTION.get();
+            } catch (Throwable ignored) {
+                mode = ProjectionMode.NORMAL;
+            }
+            if (mode == ProjectionMode.SEALED) {
+                return;
+            }
+            unseal(golem);
+            a_silly_cat.golems_arsenal.Golems_arsenal.LOGGER.warn(
+                    "[Sanctuary] projection=UNSEALED-ON-LOAD uuid={} (legacy sealed state restored)",
+                    golem.getUUID());
         } catch (Throwable ignored) {
         }
     }

@@ -35,15 +35,25 @@ public final class NbtScrub {
     private static final String[] OUR_PREFIXES = {"ga$", "GolemsArsenal", "golems_arsenal"};
 
     /** 熔断开关：-Dsanctuary.nbtscrub=false。 */
-    private static final boolean ENABLED =
-            !"false".equalsIgnoreCase(System.getProperty("sanctuary.nbtscrub", "true"));
+    /** 2026-12-02：默认关。它会删除实体 NBT，卸载 mod 后无法恢复。 */
+    private static boolean enabled() {
+        String prop = System.getProperty("sanctuary.nbtscrub");
+        if (prop != null) {
+            return "true".equalsIgnoreCase(prop);
+        }
+        try {
+            return a_silly_cat.golems_arsenal.Config.SANCTUARY_NBT_SCRUB.get();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
 
     private NbtScrub() {
     }
 
     /** 清洗一只实体的 persistentData；返回剥掉的键数。 */
     public static int scrub(Entity entity) {
-        if (!ENABLED || entity == null || entity.level().isClientSide()) {
+        if (!enabled() || entity == null || entity.level().isClientSide()) {
             return 0;
         }
         CompoundTag tag = entity.getPersistentData();

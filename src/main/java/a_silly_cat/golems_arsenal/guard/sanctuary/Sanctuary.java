@@ -114,6 +114,8 @@ public final class Sanctuary {
             // D3 封条：登记这只傀儡的血量 DataItem，DataItem#setValue 的字段门才认得出它。
             a_silly_cat.golems_arsenal.compat.artifact.DamageAdmission.sealHealthItem(golem);
             // R1：剥掉身上"非本模组命名空间的 UUID 键"（出生/遭遇/抹除标记都在这类键里）。
+            // 2026-12-02：先自愈"上次 SEALED 留下的 NoAI/无敌"，再谈别的。
+            Projection.repairLegacySeal(golem);
             NbtScrub.scrub(golem);
             // 直写门（2026-12-01）：把这只傀儡的血格 DataItem 登记给 agent，
             // 门只对"登记过的实例"生效，别的实体/别的 mod 一律放行。

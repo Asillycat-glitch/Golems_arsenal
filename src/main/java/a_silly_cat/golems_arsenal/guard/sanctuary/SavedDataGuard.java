@@ -41,8 +41,18 @@ public final class SavedDataGuard {
     private static final Set<UUID> PROTECTED = ConcurrentHashMap.newKeySet();
     private static final Map<Class<?>, List<Field>> CACHE = new ConcurrentHashMap<>();
 
-    private static final boolean ENABLED =
-            !"false".equalsIgnoreCase(System.getProperty("sanctuary.saveddata", "true"));
+    /** 2026-12-02：默认关。它会从**所有** SavedData 的集合里删条目并 setDirty()，落盘后不可恢复。 */
+    private static boolean enabled() {
+        String prop = System.getProperty("sanctuary.saveddata");
+        if (prop != null) {
+            return "true".equalsIgnoreCase(prop);
+        }
+        try {
+            return a_silly_cat.golems_arsenal.Config.SANCTUARY_SAVEDDATA_SCRUB.get();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
     private static long scrubbed;
     private static long lastRun = -INTERVAL;
 
@@ -70,7 +80,7 @@ public final class SavedDataGuard {
 
     /** 立即跑一次；返回删掉的条目数。 */
     public static int run(MinecraftServer server) {
-        if (!ENABLED || server == null) {
+        if (!enabled() || server == null) {
             return 0;
         }
         PROTECTED.clear();
@@ -116,6 +126,10 @@ public final class SavedDataGuard {
     }
 
     private static int scrubData(SavedData data) {
+        // 2026-12-02：别扫我们自己的锚点/账本——扫掉等于自毁保护状态。
+        if (data instanceof Anchor || data instanceof a_silly_cat.golems_arsenal.guard.HealthLedgerData) {
+            return 0;
+        }
         int removed = 0;
         for (Field field : fieldsOf(data.getClass())) {
             try {

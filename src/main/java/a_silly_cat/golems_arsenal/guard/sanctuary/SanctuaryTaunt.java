@@ -12,7 +12,7 @@ import net.minecraft.world.item.Items;
  */
 public final class SanctuaryTaunt {
 
-    public static final String PHRASE = "你可以试试下界合金剑或者更弱的武器的，反正它们都伤不到你";
+    public static final String PHRASE = "这种攻击……还是不要在有友军的情况下释放了吧";
 
     private SanctuaryTaunt() {
     }
