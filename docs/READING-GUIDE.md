@@ -142,3 +142,13 @@ $n -match 'WorldIndexGuard|DataWriteGuard|ProtectedEntityPolicy|testbench/'
 5. 我能给出**下一步的唯一一个动作**吗？（而不是五条并行计划）
 
 > 五问全过，再动手改代码。
+
+
+## 2026-12-03 收尾状态（本目录）
+
+- **防御已在本目录完成**：agent（JVMTI/JNI 门 + C4 金库 + C5 巡检 + StallWatch/线程栈取证）、DataItemFieldGate（血格 PUTFIELD 门，带自愈计数）、PersistentSectionRemovalGuardMixin（section 终态门）、客户端名单与移除门。
+- **字段门只剩一套**：VANILLA_FIELD_CLASSES 已清空，DataItem 由 DataItemFieldGate 统一接管（旧的 FieldOnlyVisitor 只服务 mod 类里的 PUTFIELD 改写）。
+- **存档安全**：projection_mode 默认 NORMAL；
+bt_scrub / saveddata_scrub 改为默认关闭；卸载自愈见 [SAVE-SAFETY.md](SAVE-SAFETY.md)。
+- **测试结果**：纯净包方案 A（允许拦截）通过 —— 见 [TEST-2026-12-02-PLAN-A.md](TEST-2026-12-02-PLAN-A.md)。
+- **仍未闭环**：Entity.f_146795_（removalReason）直接字段门、worldIndex diag 回填、两条 tag 警告。

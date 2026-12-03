@@ -69,3 +69,20 @@ Thumbs.db
 
 # Logs
 *.log
+
+# 2026-12-03：分析用临时目录 / 第三方反编译产物（不入库）
+.tmp-*/
+_*/
+
+# 2026-12-03 收尾：构建产物与运行期文件（由脚本生成，不入库）
+.tmp-*
+*.bak-before-regen
+native/*.arcane
+native/*.pdb
+native/*.lib
+sanctuary-agent/*.arcane
+src/main/resources/sanctuary-agent.jar
+src/main/resources/sanctuary-bootstrap.jar
+sanctuary-agent.properties
+sanctuary-violations.jsonl
+transformed.class

@@ -1,4 +1,4 @@
-# 仓库地图（2026-12-01）
+# 仓库地图（2026-12-03）
 
 > 目的：交接的人**先读这一页**，就不用再猜"源码在哪、jar 从哪来"。
 > 本页只写可核对的事实（分支、路径、命令、产物），不写结论。
@@ -9,11 +9,19 @@
 
 | 目录 | 分支 | 干什么 | 产物 |
 |---|---|---|---|
-| `D:\...\golems_arsenal`（本目录） | `experiment/background-refraction` | 武器 / 光影 / VFX 实验线；只带**旧版防御子集** | `build/libs/golems_arsenal-0.3.jar`；部署 `dev/ship.ps1`（游戏在跑时拒绝） |
+| `D:\...\golems_arsenal`（本目录） | `experiment/background-refraction` | 武器 / 光影 / VFX 实验线；**2026-12-01 起也带上完整防御**（agent + native + 字段门 + section 门 + 客户端名单） | `build/libs/golems_arsenal-0.3.jar`；部署 `dev/ship.ps1`（游戏在跑时拒绝） |
 | **`D:\...\golems_arsenal-generic`** | **`defense/generic-t1`**（880d91d） | **防御主线**（Sanctuary / agent / 客户端守卫 / 索引自愈） | `build/libs/golems_arsenal-0.3.jar`；部署 `release/install-to-testpack.ps1`（备份成 `mods-backup\*.bak-<yyyyMMdd-HHmmss>`）；`release/` 里还有预置的 `sanctuary-agent.jar`、`sanctuary-supervisor.jar` |
 | `D:\...\golems_arsenal-testbench` | `testbench` | 私有测试台（默认不进构建） | `golems_arsenal-0.3-testbench.jar`，需 `-Ptestbench` |
 
 **看防御代码 = 去 `golems_arsenal-generic`。** 在本目录看不到 `WorldIndexGuard`/`DataWriteGuard`/`ProtectedEntityPolicy`/`BlindFieldShadow`/`SoulRegistry`，不代表仓库没有。
+
+> 2026-12-03 更新：本目录现在也带全防御。新增的几处入口——
+> `sanctuary/agent/DataItemFieldGate`（血格 PUTFIELD 门）、
+> `mixin/PersistentSectionRemovalGuardMixin`（section 终态门）、
+> `guard/client/ClientAuthority` + `ClientboundProtectRosterPacket`（客户端名单）、
+> `Projection.repairLegacySeal`（卸载自愈）、
+> `IndexGuard` 的 `LOOKUP-DENIED`（活着的傀儡不许被摘 lookup）。
+> 存档相关的三条见 [`SAVE-SAFETY.md`](SAVE-SAFETY.md)。
 
 ## 2. 三套构建命令
 
