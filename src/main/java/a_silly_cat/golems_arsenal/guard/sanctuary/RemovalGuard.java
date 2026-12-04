@@ -450,7 +450,9 @@ public final class RemovalGuard {
             if (SanctuaryScopes.inDeath() || HealthLedger.observedDeath(golem)) {
                 return false;
             }
-            if (rawRemovalReason(entity) == Entity.RemovalReason.CHANGED_DIMENSION) {
+            // 2026-12-04：回收/卸载/跨维度之后不要再撒谎，否则其它生物的 getTarget() 永远清不掉。
+            // halfRemoved = 字段已 removed 且索引里找不到 = 真的走了；被拦下的敌意移除仍在索引里，继续撒谎。
+            if (halfRemoved(entity) || isAllowedLifecycle(entity)) {
                 return false;
             }
             boolean alive = HealthLedger.expectedOf(golem) > 1.0F;
