@@ -17,9 +17,6 @@
       "isAlive": "Lnet/minecraft/world/entity/LivingEntity;m_6084_()Z",
       "isDeadOrDying": "Lnet/minecraft/world/entity/LivingEntity;m_21224_()Z"
     },
-    "a_silly_cat/golems_arsenal/mixin/LivingEntityGetHealthGuardMixin": {
-      "getHealth": "Lnet/minecraft/world/entity/LivingEntity;m_21223_()F"
-    },
     "a_silly_cat/golems_arsenal/mixin/EntityLoadScopeMixin": {
       "load": "Lnet/minecraft/world/entity/Entity;m_20258_(Lnet/minecraft/nbt/CompoundTag;)V"
     },
@@ -71,9 +68,6 @@
     },
     "a_silly_cat/golems_arsenal/mixin/LivingEntityTickFreezeMixin": {
       "tick": "Lnet/minecraft/world/entity/LivingEntity;m_8119_()V"
-    },
-    "a_silly_cat/golems_arsenal/mixin/LivingEntityMaxHealthHideMixin": {
-      "getMaxHealth": "Lnet/minecraft/world/entity/LivingEntity;m_21233_()F"
     },
     "a_silly_cat/golems_arsenal/mixin/GuardedEntitySetHealthGuardMixin": {
       "setHealth": "Ldev/xkmc/modulargolems/content/entity/common/GuardedEntity;m_21153_(F)V"
