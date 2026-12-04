@@ -796,15 +796,15 @@ public final class Config {
         SANCTUARY_MODE = BUILDER.comment("Target-side damage verdict: OFF (no judgement), SHADOW (log would_reject only) or ENFORCE (cancel; default). ENFORCE blocks owner / ally / unattributed / operation-grade damage - enemy and environmental damage always go through.")
                 .defineEnum("mode", a_silly_cat.golems_arsenal.guard.sanctuary.SanctuaryMode.ENFORCE);
         SANCTUARY_DENY_OWNER = BUILDER.comment("Reject damage whose attacker (or owner of the direct projectile) is the golem's owner. This is the 'left-clicked my own golem' case.")
-                .define("deny_owner", true);
+                .define("deny_owner", false);
         SANCTUARY_DENY_ALLY = BUILDER.comment("Reject damage from another golem of the same owner (friendly AoE / damage share / thorns).")
-                .define("deny_ally", true);
+                .define("deny_ally", false);
         SANCTUARY_DENY_UNATTRIBUTED = BUILDER.comment("Reject damage that has neither an attacker nor an environmental damage type (suspicious true damage / script damage).")
                 .define("deny_unattributed", true);
         SANCTUARY_ALLOW_ENVIRONMENT = BUILDER.comment("Allow environmental damage (fire / explosion / fall / drowning / freezing / lightning, plus the world-border / bad-respawn admin types). Out-of-world is no longer special-cased; it follows its damage-type tags like any other source.")
                 .define("allow_environment", true);
         SANCTUARY_DENY_OPERATION = BUILDER.comment("Reject 'operation-grade' damage: any damage type carrying minecraft:bypasses_invulnerability (toaru gungnir, avaritia infinity, jerotes magic_effect, generic_kill, ...). This is judged by tag, not by id, and ignores who the attacker is - a mob casting an execution spell is treated the same as a player. Default false while combat release is being tested; set true to restore the old execution-proof behavior.")
-                .define("deny_operation", false);
+                .define("deny_operation", true);
         SANCTUARY_ALLOW_GENERIC_KILL = BUILDER.comment("Treat generic_kill (Entity#kill and /kill) as environmental. Default false: on a protected golem it counts as unattributed, so a 'kill entity' item cannot delete the golem. Set true if you need /kill to work on protected golems.")
                 .define("allow_generic_kill", false);
         SANCTUARY_REPAIR_TAMPER = BUILDER.comment("Ledger fallback: when a protected golem's raw health is below the ledger by more than 20% of max health, write the raw value back to the ledger value. This is the only generic counter to a direct SynchedEntityData.DataItem write (there is no method to hook). Repairs upward only, outside hurt/death, living owned golems only.")

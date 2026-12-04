@@ -82,6 +82,18 @@ public final class AgentBridge {
         }
     }
 
+    /** 2026-12-04：批准一次正常伤害后，给血格开一个短写窗口（agent 侧 200ms）。 */
+    public static void allowHealthWrite(Object item) {
+        if (item == null) {
+            return;
+        }
+        try {
+            Class<?> runtime = Class.forName("sanctuary.agent.GuardRuntime");
+            runtime.getMethod("allowWrite", Object.class, long.class).invoke(null, item, 200L);
+        } catch (Throwable ignored) {
+        }
+    }
+
     /** 2026-12-01：直写门拦下了多少次"把血量写低"。 */
     public static String dataItemDenied() {
         try {

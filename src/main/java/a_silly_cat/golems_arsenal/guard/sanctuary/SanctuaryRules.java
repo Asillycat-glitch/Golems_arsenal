@@ -18,7 +18,7 @@ public record SanctuaryRules(boolean denyOwner, boolean denyAlly,
                              boolean denyOperation) {
 
     /** 默认：主人、友军、说不清来路的拒绝；环境放行；操作级当前放行。 */
-    public static final SanctuaryRules DEFAULT = new SanctuaryRules(true, true, true, true, false);
+    public static final SanctuaryRules DEFAULT = new SanctuaryRules(false, false, true, true, true);
 
     public boolean allows(SourceKind kind) {
         return switch (kind) {

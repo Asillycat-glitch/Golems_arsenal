@@ -54,6 +54,8 @@ public final class HealthLedger {
     private static final int AUDIT_INTERVAL = 20;
 
     private static final Map<UUID, Track> TRACKED = new HashMap<>();
+    /** 2026-12-04：最近一次"被批准的伤害"的 tick。用于放行正常死亡、挡掉无伤害事件的清除。 */
+    private static final Map<UUID, Long> APPROVED_HURT = new java.util.concurrent.ConcurrentHashMap<>();
     private static volatile boolean enabled = true;
 
     private static long unexplained;
@@ -318,6 +320,32 @@ public final class HealthLedger {
 
 
     /** 这只傀儡是否已经被账本跟踪（有被准入的伤害/治疗历史）。 */
+    /** 记录一次"走正常管线、且被规则允许"的伤害。 */
+    public static void noteApprovedHurt(net.minecraft.world.entity.LivingEntity entity) {
+        try {
+            if (entity != null && entity.level() != null) {
+                APPROVED_HURT.put(entity.getUUID(), entity.level().getGameTime());
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 最近 windowTicks 内是否有被批准过的伤害。 */
+    public static boolean recentApprovedHurt(net.minecraft.world.entity.LivingEntity entity, long windowTicks) {
+        try {
+            if (entity == null || entity.level() == null) {
+                return false;
+            }
+            Long at = APPROVED_HURT.get(entity.getUUID());
+            if (at == null) {
+                return false;
+            }
+            return entity.level().getGameTime() - at <= windowTicks;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     public static boolean tracked(AbstractGolemEntity<?, ?> golem) {
         return golem != null && TRACKED.containsKey(golem.getUUID());
     }

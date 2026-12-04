@@ -2851,6 +2851,16 @@ public final class GuardRuntime {
      * @param item  DataItem 实例
      * @param value 即将写入的 boxed Float（泛型擦除后是 Object）
      */
+    /** 2026-12-04：mod 批准了一次正常伤害后，给这个血格开一个短写窗口。 */
+    private static final java.util.Map<Object, Long> ALLOWED_WRITES =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    public static void allowWrite(Object item, long ttlMs) {
+        if (item != null) {
+            ALLOWED_WRITES.put(item, System.currentTimeMillis() + Math.max(0L, ttlMs));
+        }
+    }
+
     public static void writeDataItemValue(Object item, Object value) {
         if (item == null) {
             return;
@@ -2861,6 +2871,12 @@ public final class GuardRuntime {
             return;
         }
         try {
+            Long expiry = ALLOWED_WRITES.get(item);
+            if (expiry != null && expiry > System.currentTimeMillis()) {
+                // 正常伤害窗口：这次下降是"打出来的"，放行。
+                unsafe.putObject(item, offset, value);
+                return;
+            }
             if (!trusted() && value instanceof Float next && isProtectedDataItem(item)) {
                 Object current = unsafe.getObject(item, offset);
                 float now = current instanceof Float f ? f : 0.0F;

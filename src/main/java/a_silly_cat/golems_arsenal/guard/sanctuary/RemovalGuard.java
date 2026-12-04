@@ -145,6 +145,10 @@ public final class RemovalGuard {
      */
     private static boolean isDead(AbstractGolemEntity<?, ?> golem) {
         try {
+            // 2026-12-04：最近有被批准的正常伤害 => 这次 KILLED 是"打死的"，放行完整移除。
+            if (HealthLedger.recentApprovedHurt(golem, 60)) {
+                return true;
+            }
             // 最近被篡改过血：连"见过死亡事件"都不信——伪造的 die 会先把 died 置真。
             if (HealthLedger.recentTamper(golem, 100)) {
                 return SanctuaryScopes.inDeath();

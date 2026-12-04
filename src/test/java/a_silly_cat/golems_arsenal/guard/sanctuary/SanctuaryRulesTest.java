@@ -22,15 +22,19 @@ public class SanctuaryRulesTest {
         assertTrue(rules.allows(SourceKind.ENVIRONMENT));
     }
 
+    /**
+     * 2026-12-04 起：默认放行"正常伤害"（含主人/友军），只拒操作级与来路不明。
+     * 判定标准是"机制"：正常伤害可以击杀傀儡，清除类不行。
+     */
     @Test
-    void ownerAllyAndUnattributedAreDeniedByDefaultButOperationIsAllowed() {
+    void normalDamagePassesByDefaultAndOnlyOperationIsDenied() {
         SanctuaryRules rules = SanctuaryRules.DEFAULT;
 
-        assertFalse(rules.allows(SourceKind.OWNER));
-        assertFalse(rules.allows(SourceKind.OWNER_PROJECTILE));
-        assertFalse(rules.allows(SourceKind.ALLY));
+        assertTrue(rules.allows(SourceKind.OWNER));
+        assertTrue(rules.allows(SourceKind.OWNER_PROJECTILE));
+        assertTrue(rules.allows(SourceKind.ALLY));
         assertFalse(rules.allows(SourceKind.UNATTRIBUTED));
-        assertTrue(rules.allows(SourceKind.OPERATION));
+        assertFalse(rules.allows(SourceKind.OPERATION));
     }
 
     @Test

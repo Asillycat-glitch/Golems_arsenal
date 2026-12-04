@@ -36,3 +36,29 @@
 ## 验证
 
 删除后 `tools/verify-defense.ps1` 输出 `RESULT: OK (0 WARN)`。
+
+## 实现（2026-12-04 当天落地）
+
+判定改成**按机制**，不再按身份一刀切：
+
+| 类别 | 归类 | 结果 |
+|---|---|---|
+| 正常伤害管线（`hurt` → `actuallyHurt` → `setHealth`，有合法 DamageSource） | `ENEMY` / `OWNER` / `OWNER_PROJECTILE` / `ALLY` / `ENVIRONMENT` / `INTERNAL` | **放行**，且可以**完整死亡**（死亡动画 + 掉落 + 移除） |
+| 操作级（`bypasses_invulnerability` 标签） | `OPERATION` | 拒绝 |
+| `/kill`、`Entity#kill` | `genericKill` | 拒绝（`allow_generic_kill=false`） |
+| 无攻击者、也非环境 | `UNATTRIBUTED` | 拒绝 |
+| 直写血格 / removalReason / 索引 | 字段门、移除门、索引门 | 拒绝 |
+
+代码落点：
+
+1. `SanctuaryRules.DEFAULT = (denyOwner=false, denyAlly=false, denyUnattributed=true, allowEnvironment=true, denyOperation=true)`，
+   `Config` 的 `deny_owner` / `deny_ally` 默认改 false，`deny_operation` 默认改 true；
+2. `Sanctuary.onLivingAttack` 的放行分支调用 `HealthLedger.noteApprovedHurt(golem)` +
+   `AgentBridge.allowHealthWrite(健康 DataItem)`；
+3. `HealthLedger` 新增 `APPROVED_HURT`（gameTime）+ `recentApprovedHurt(golem, 60)`；
+4. `Sanctuary.onLivingDeath`：最近 60 tick 有已批准伤害 → **不否决**，走完整死亡；
+5. `RemovalGuard.isDead`：同上，KILLED 移除放行（掉落、`/forge entity list` 消失都正常）；
+6. `GuardRuntime.ALLOWED_WRITES` + `allowWrite(item, ttl)`：批准后 200ms 内该血格的下降写**放行**，
+   窗口外仍按"只拦下降"处理——否则正常伤害会被自己的字段门挡住。
+
+单测：`SanctuaryRulesTest` 的默认值断言同步改为"正常伤害放行、只拒操作级"。

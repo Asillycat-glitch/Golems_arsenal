@@ -160,6 +160,10 @@ public final class Sanctuary {
         if (!Float.isFinite(expected) || expected <= 1.0F) {
             return; // 账本说已经空了：这次死亡是伤害管线带来的
         }
+        // 2026-12-04：最近 60 tick 内有被批准的正常伤害 => 这次死亡是"打死的"，放行完整死亡流程。
+        if (a_silly_cat.golems_arsenal.guard.HealthLedger.recentApprovedHurt(golem, 60)) {
+            return;
+        }
         if (SanctuaryScopes.inDeath() && a_silly_cat.golems_arsenal.guard.HealthLedger.observedDeath(golem)) {
             return; // 真的死在 die 里：不再二次否决
         }
@@ -227,6 +231,14 @@ public final class Sanctuary {
         if (allowed) {
             SanctuaryScopes.admit(golem);
             count(ALLOWED, kind);
+            // 2026-12-04：这是"正常伤害"——记一笔，并给血格开一个短写窗口，
+            // 否则字段门会把这次合法伤害当成直写拒掉（正常伤害就永远杀不死傀儡）。
+            a_silly_cat.golems_arsenal.guard.HealthLedger.noteApprovedHurt(golem);
+            try {
+                AgentBridge.allowHealthWrite(
+                        a_silly_cat.golems_arsenal.compat.artifact.DamageAdmission.healthItemOfRaw(golem));
+            } catch (Throwable ignored) {
+            }
             return;
         }
 
