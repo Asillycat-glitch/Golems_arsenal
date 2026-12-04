@@ -234,6 +234,8 @@ public final class Sanctuary {
             // 2026-12-04：这是"正常伤害"——记一笔，并给血格开一个短写窗口，
             // 否则字段门会把这次合法伤害当成直写拒掉（正常伤害就永远杀不死傀儡）。
             a_silly_cat.golems_arsenal.guard.HealthLedger.noteApprovedHurt(golem);
+            // 事件层一定触发：即使宿主覆写了 hurt/actuallyHurt、栈窗口是空的，这里也把准入令牌放出去。
+            SanctuaryScopes.admitFor(golem, 2);
             try {
                 AgentBridge.allowHealthWrite(
                         a_silly_cat.golems_arsenal.compat.artifact.DamageAdmission.healthItemOfRaw(golem));

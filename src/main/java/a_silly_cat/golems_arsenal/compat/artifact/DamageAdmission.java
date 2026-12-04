@@ -196,6 +196,10 @@ public final class DamageAdmission {
         if (SanctuaryScopes.inInternal()) {
             return true;
         }
+        if (SanctuaryScopes.recentlyAdmitted(entity)) {
+            logAllowed(entity, op, amount, raw, "hurt-ttl");
+            return true;
+        }
         if (SanctuaryScopes.isAdmitted(entity)) {
             logAllowed(entity, op, amount, raw, "hurt");
             return true;

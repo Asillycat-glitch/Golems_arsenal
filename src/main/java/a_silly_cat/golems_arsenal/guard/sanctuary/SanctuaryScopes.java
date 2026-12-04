@@ -63,6 +63,37 @@ public final class SanctuaryScopes {
         }
     }
 
+    /**
+     * 2026-12-04：不依赖注入点的准入令牌。
+     *
+     * <p>宿主覆写了 {@code hurt}/{@code actuallyHurt} 时，{@code LivingEntity#hurt} HEAD 上的
+     * pushHurt 可能根本不会执行，栈窗口就是空的。事件层（{@code LivingAttackEvent}）一定会触发，
+     * 所以放行时在这里记一个短 TTL，写血门直接认它。</p>
+     */
+    private static final java.util.Map<java.util.UUID, Long> ADMIT_UNTIL =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    public static void admitFor(Entity entity, long ticks) {
+        try {
+            if (entity != null && entity.level() != null) {
+                ADMIT_UNTIL.put(entity.getUUID(), entity.level().getGameTime() + Math.max(1L, ticks));
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static boolean recentlyAdmitted(Entity entity) {
+        try {
+            if (entity == null || entity.level() == null) {
+                return false;
+            }
+            Long until = ADMIT_UNTIL.get(entity.getUUID());
+            return until != null && entity.level().getGameTime() <= until;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     /** 当前窗口是否属于这个实体、且已经被准入。 */
     public static boolean isAdmitted(Entity entity) {
         HurtFrame frame = HURT.get().peek();

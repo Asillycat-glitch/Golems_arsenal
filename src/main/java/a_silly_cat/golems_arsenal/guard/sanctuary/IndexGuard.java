@@ -266,7 +266,7 @@ public final class IndexGuard {
             if (SanctuaryScopes.inLoad() || SanctuaryScopes.inInternal() || SanctuaryScopes.inDeath()) {
                 return false;
             }
-            if (SanctuaryScopes.isAdmitted(golem)) {
+            if (SanctuaryScopes.recentlyAdmitted(golem) || SanctuaryScopes.isAdmitted(golem)) {
                 return false;
             }
             damageBlocked++;
