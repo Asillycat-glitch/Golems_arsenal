@@ -253,6 +253,7 @@ public final class Config {
      */
     public static final ForgeConfigSpec.EnumValue<a_silly_cat.golems_arsenal.guard.sanctuary.ProjectionMode> SANCTUARY_PROJECTION;
     public static final ForgeConfigSpec.BooleanValue SANCTUARY_NBT_SCRUB;
+    public static final ForgeConfigSpec.BooleanValue SANCTUARY_HURT_TRACE;
     public static final ForgeConfigSpec.BooleanValue SANCTUARY_SAVEDDATA_SCRUB;
     /**
      * fantasy_ending 的 EntityActuallyHurt 会把真实血量写到 DATA_HEALTH_ID，但 Modular Golems
@@ -821,6 +822,9 @@ public final class Config {
                 .defineInRange("hard_lock_interval", 1, 1, 20);
         // 2026-12-02：会写存档的两个开关，默认关。
         // 打开前先读 docs 里"卸载体检"一节：它们会改动实体 NBT / 世界 SavedData。
+        // 2026-12-04：排查“伤害被静默吞掉”用的追踪开关，默认关。
+        SANCTUARY_HURT_TRACE = BUILDER.comment("Log the attack event / health-write gate / ledger for every hit (3 lines per hit); for debugging only")
+                .define("hurt_trace", false);
         SANCTUARY_NBT_SCRUB = BUILDER.comment("Delete UUID-like keys from a protected golem's persistentData on join. Persisted to the save, so it can erase other mods' data.")
                 .define("nbt_scrub", false);
         SANCTUARY_SAVEDDATA_SCRUB = BUILDER.comment("Remove protected UUIDs from every SavedData collection in the level and mark it dirty. Persisted to the save.")

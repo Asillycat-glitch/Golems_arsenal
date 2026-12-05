@@ -228,6 +228,12 @@ public final class Sanctuary {
         DamageSource source = event.getSource();
         SourceKind kind = classify(golem, source);
         boolean allowed = rules().allows(kind);
+        HurtTrace.log("attack kind=" + kind + " allowed=" + allowed + " amount=" + event.getAmount()
+                + " source=" + (source == null ? "null" : source.getMsgId())
+                + " expected=" + a_silly_cat.golems_arsenal.guard.HealthLedger.expectedOf(golem)
+                + " inHurt=" + SanctuaryScopes.inHurt(golem)
+                + " admitted=" + SanctuaryScopes.isAdmitted(golem)
+                + " ttl=" + SanctuaryScopes.recentlyAdmitted(golem));
         if (allowed) {
             SanctuaryScopes.admit(golem);
             count(ALLOWED, kind);

@@ -160,6 +160,10 @@ public final class DamageAdmission {
     }
 
     private static boolean allowHealthChange(LivingEntity entity, float amount, String op) {
+        a_silly_cat.golems_arsenal.guard.sanctuary.HurtTrace.log("write op=" + op + " amount=" + amount
+                + " protected=" + isProtected(entity) + " raw=" + rawHealth(entity)
+                + " ttl=" + a_silly_cat.golems_arsenal.guard.sanctuary.SanctuaryScopes.recentlyAdmitted(entity)
+                + " admitted=" + a_silly_cat.golems_arsenal.guard.sanctuary.SanctuaryScopes.isAdmitted(entity));
         if (!isProtected(entity)) {
             return true;
         }
@@ -305,6 +309,20 @@ public final class DamageAdmission {
      * <p>账本兜底修复走这里：包在 {@code internal} 作用域里，所以自己的写入口不会拒它；
      * 只写 raw，不碰 {@code guardedData}。</p>
      */
+    /** 把宿主的 guardedData 同步成同一个值；没有这个方法（非宿主实体）就跳过。 */
+    private static void syncGuardedData(LivingEntity entity, float value) {
+        try {
+            java.lang.reflect.Method m = entity.getClass().getMethod("setGuardedDataImpl", float.class);
+            SanctuaryScopes.runInternal(() -> {
+                try {
+                    m.invoke(entity, value);
+                } catch (Throwable ignored) {
+                }
+            });
+        } catch (Throwable ignored) {
+        }
+    }
+
     public static boolean writeRawHealth(LivingEntity entity, float value) {
         // 2026-11-08：不再走 SynchedEntityData#set。
         // 那条路上有别人的 set/字段重定向（本包里就有把 DataItem 写入吞掉的实现），
@@ -319,6 +337,9 @@ public final class DamageAdmission {
             Object item = healthDataItem(data, accessor);
             if (item != null && writeItemValue(item, value)) {
                 markDirtyIfClientStale(entity, data, value);
+                // 2026-12-05：宿主（Modular Golems）的血量权威是 guardedData，只写 DATA_HEALTH
+                // 会被它每 tick 用旧值写回（日志里的 amount=160 raw=159.93 就是这一条）。
+                syncGuardedData(entity, value);
                 return true;
             }
             SanctuaryScopes.runInternal(() -> data.set(accessor, value));

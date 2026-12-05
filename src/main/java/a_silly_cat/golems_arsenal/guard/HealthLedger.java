@@ -110,9 +110,13 @@ public final class HealthLedger {
         // 实测有 mod 绕过 LivingAttackEvent 直接触发 LivingDamageEvent（日志里是
         // `rejected kind=UNATTRIBUTED amount=1.0 source=magic` 之后账本仍然 -1），
         // 这条 if 就是拦它：不是准入窗口里的伤害，一律不记账，只把它当篡改记下来。
+        // 2026-12-04：TTL 令牌也算准入（事件层发的，不依赖 hurt 注入点）。
         boolean admitted = SanctuaryScopes.isAdmitted(golem)
+                || SanctuaryScopes.recentlyAdmitted(golem)
                 || SanctuaryScopes.inDeath()
                 || SanctuaryScopes.inLoad();
+        a_silly_cat.golems_arsenal.guard.sanctuary.HurtTrace.log("ledger admitted=" + admitted
+                + " amount=" + event.getAmount() + " expected=" + track.expected);
         if (!admitted) {
             outsideAdmission++;
             noteTamper(golem);
