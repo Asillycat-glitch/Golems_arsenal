@@ -849,7 +849,7 @@ public final class GolemPhoenixHandler {
         boolean first = !tag.getBoolean(MYSTIC_PAID_KEY);
         if (first) {
             // 这是"授权"的代价，不是伤害：显式声明成内部写，否则会被写入口当成直写拒绝。
-            a_silly_cat.golems_arsenal.guard.sanctuary.SanctuaryScopes.runInternal(
+            a_silly_cat.golems_arsenal.defense.DefenseApi.runInternal(
                     () -> golem.setHealth(Math.max(1.0F, golem.getHealth() - MYSTIC_FIRST_COST)));
             tag.putBoolean(MYSTIC_PAID_KEY, true);
         }

@@ -33,7 +33,7 @@ public class Golems_arsenal {
         // 早鸟调用：这里还读不到配置文件（registerConfig 在本构造函数末尾，Forge 加载文件更晚），
         // 所以 install() 只会记一行 defer 然后返回，真正的安装在 ModConfigEvent 里做。
         // 保留这一句是为了"配置刚好已经加载"的边缘情况（热重载/测试环境）。
-        a_silly_cat.golems_arsenal.guard.sanctuary.AgentBootstrap.install();
+        a_silly_cat.golems_arsenal.defense.DefenseApi.install();
         IEventBus modEventBus = FMLJavaModLoadingContext.get().getModEventBus();
         GolemUpgrades.register();
         ModBlocks.register(modEventBus);

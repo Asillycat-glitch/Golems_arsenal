@@ -113,7 +113,7 @@ public final class FantasyTrueHealthCompat {
         if (entity instanceof GuardedEntity guardedEntity) {
             // sync=true：让客户端 HUD/guarded.getHealth 也跟着降到真实血量。
             // 这是兼容性修正、不是伤害，显式声明成内部写，别被写入口当成外来直写拒绝。
-            a_silly_cat.golems_arsenal.guard.sanctuary.SanctuaryScopes.runInternal(
+            a_silly_cat.golems_arsenal.defense.DefenseApi.runInternal(
                     () -> guardedEntity.setGuardedDataImpl(raw, true, false));
             DIVERGENT_TICKS.remove(uuid);
             Golems_arsenal.LOGGER.info(

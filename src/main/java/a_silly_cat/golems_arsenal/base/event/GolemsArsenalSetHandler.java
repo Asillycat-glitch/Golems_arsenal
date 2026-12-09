@@ -5,8 +5,7 @@ import a_silly_cat.golems_arsenal.base.entity.LightPillarEntity;
 import a_silly_cat.golems_arsenal.base.entity.PhantomBladeEntity;
 import a_silly_cat.golems_arsenal.base.upgrade.GolemETankModifier;
 import a_silly_cat.golems_arsenal.base.upgrade.GolemUpgradeLevels;
-import a_silly_cat.golems_arsenal.guard.HealthLedger;
-import a_silly_cat.golems_arsenal.guard.WindowGuard;
+import a_silly_cat.golems_arsenal.defense.DefenseApi;
 import a_silly_cat.golems_arsenal.util.TimeWindow;
 import dev.xkmc.modulargolems.content.entity.common.AbstractGolemEntity;
 import net.minecraft.core.particles.ParticleTypes;
@@ -137,19 +136,19 @@ public final class GolemsArsenalSetHandler {
         if (pillarCd.active(now)) {
             return;
         }
-        long lastTrigger = WindowGuard.lastTrigger(golem.getUUID());
-        if (WindowGuard.enabled() && lastTrigger > 0L && now - lastTrigger < PILLAR_CD_TICKS) {
+        long lastTrigger = DefenseApi.windowLastTrigger(golem.getUUID());
+        if (DefenseApi.windowEnabled() && lastTrigger > 0L && now - lastTrigger < PILLAR_CD_TICKS) {
             long restored = lastTrigger + PILLAR_CD_TICKS;
             tag.putLong(PILLAR_CD_KEY, restored);
-            WindowGuard.reject(golem, "PillarCd reset inside cooldown; restored to " + restored);
+            DefenseApi.windowReject(golem, "PillarCd reset inside cooldown; restored to " + restored);
             return;
         }
         pillarCd.after(now).write(tag, PILLAR_CD_KEY);
         TimeWindow pillarUntil = TimeWindow.read(tag, PILLAR_UNTIL_KEY,
                 LightPillarEntity.bloomDurationTicks()).clamp(now);
         pillarUntil.after(now).write(tag, PILLAR_UNTIL_KEY);
-        HealthLedger.noteTimerWrite(golem);
-        WindowGuard.recordTrigger(golem.getUUID(), now);
+        DefenseApi.noteTimerWrite(golem);
+        DefenseApi.windowRecordTrigger(golem.getUUID(), now);
         double damage = golem.getAttributeValue(Attributes.ATTACK_DAMAGE) * PILLAR_DAMAGE_RATIO;
         // 三轮螺旋铺开（顺 → 逆 → 顺，每轮 8 根，同轮共享命中名单 ⇒ 每敌人每轮 1 次）。
         LightPillarEntity.spawnBloom(golem, (float) damage);
@@ -171,15 +170,18 @@ public final class GolemsArsenalSetHandler {
         long now = golem.level().getGameTime();
         long rawUntil = golem.getPersistentData().getLong(PILLAR_UNTIL_KEY);
         long maxUntil = now + LightPillarEntity.bloomDurationTicks() + 2L;
-        if (WindowGuard.enabled() && rawUntil > maxUntil) {
+        if (DefenseApi.windowEnabled() && rawUntil > maxUntil) {
             golem.getPersistentData().putLong(PILLAR_UNTIL_KEY, 0L);
-            WindowGuard.reject(golem, "PillarUntil beyond bloom window: " + rawUntil);
+            DefenseApi.windowReject(golem, "PillarUntil beyond bloom window: " + rawUntil);
             return;
         }
         TimeWindow pillarUntil = TimeWindow.read(golem.getPersistentData(), PILLAR_UNTIL_KEY,
                 LightPillarEntity.bloomDurationTicks()).clamp(now);
         if (pillarUntil.active(now)
                 && !event.getSource().is(DamageTypeTags.BYPASSES_INVULNERABILITY)) {
+            // 2026-12-09：追踪"傀儡被光柱无敌吞掉伤害"。
+            DefenseApi.trace("cancel-by-pillar uuid=" + golem.getUUID()
+                    + " until=" + pillarUntil + " now=" + now);
             event.setCanceled(true);
         }
     }

@@ -37,6 +37,12 @@ def mixinConfigs = "${mod_id}.mixins.json,${mod_id}.golemmagicka.mixins.json,${m
         (testbenchEnabled ? ",${mod_id}.testbench.mixins.json" : "")
 
 sourceSets {
+    // 2026-12-10：防御侧源码集；单独的防御 jar 从这里出，不进功能 jar。
+    defense {
+        java.srcDir 'src/defense/java'
+        resources.srcDir 'src/defense/resources'
+        compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
+    }
     testbench {
         java.srcDir 'testbench/java'
         resources.srcDir 'testbench/resources'
@@ -231,6 +237,13 @@ tasks.named('processResources', ProcessResources).configure {
     filesMatching(['META-INF/mods.toml', 'pack.mcmeta']) {
         expand replaceProperties + [project: project]
     }
+}
+
+tasks.register('defenseJar', Jar) {
+    group = 'build'
+    description = '防御 jar：只含 src/defense 的产物（依赖功能 jar）'
+    archiveClassifier = 'defense'
+    from sourceSets.defense.output
 }
 
 tasks.named('jar', Jar).configure {
