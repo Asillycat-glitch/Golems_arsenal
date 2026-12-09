@@ -37,6 +37,8 @@
     "ClassInstanceMultiMapGuardMixin",
     "EntityLookupGuardMixin",
     "EntityTickListGuardMixin",
+    "GolemAttackTraceMixin",
+    "GuardedDataReadAuthorityMixin",
     "PersistentSectionRemovalGuardMixin"
   ],
   "client": [

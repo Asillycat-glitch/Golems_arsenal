@@ -2779,6 +2779,21 @@ public final class GuardRuntime {
     private static final java.util.Map<String, java.util.concurrent.atomic.AtomicLong> GATE_COUNTS =
             new java.util.concurrent.ConcurrentHashMap<>();
 
+    /** 2026-12-10：字段门是否真的套上过（给"最高风险层"做前置检查）。 */
+    public static boolean gateApplied() {
+        java.util.concurrent.atomic.AtomicLong n = GATE_COUNTS.get("APPLIED");
+        return n != null && n.get() > 0L;
+    }
+
+    /** native 层是否已安装（读已有的 diag 字符串，不额外依赖 NativeLoader）。 */
+    public static boolean nativeOn() {
+        try {
+            return nativeDiag().contains("native=on");
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     public static void noteGate(String kind) {
         if (kind == null) {
             return;

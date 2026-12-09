@@ -77,6 +77,18 @@ public final class AgentBridge {
     /** 2026-12-09：缓存 Method —— 之前每 tick 都 Class.forName + getMethod + invoke。 */
     private static volatile java.lang.reflect.Method HEARTBEAT;
 
+    /** 2026-12-10：agent + native + 字段门都就绪 —— 最高风险层的前置条件。 */
+    public static boolean agentReady() {
+        try {
+            Class<?> runtime = Class.forName("sanctuary.agent.GuardRuntime");
+            Object nativeOn = runtime.getMethod("nativeOn").invoke(null);
+            Object gate = runtime.getMethod("gateApplied").invoke(null);
+            return Boolean.TRUE.equals(nativeOn) && Boolean.TRUE.equals(gate);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     public static void heartbeat() {
         try {
             java.lang.reflect.Method m = HEARTBEAT;
