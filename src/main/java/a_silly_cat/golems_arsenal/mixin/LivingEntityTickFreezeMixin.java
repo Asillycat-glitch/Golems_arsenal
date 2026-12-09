@@ -26,6 +26,9 @@ public abstract class LivingEntityTickFreezeMixin {
 
     @Inject(method = "tick", at = @At("HEAD"), cancellable = true)
     private void ga$freezeTick(CallbackInfo ci) {
+        if (a_silly_cat.golems_arsenal.guard.sanctuary.Projection.noFrozen()) {
+            return;   // 2026-12-09：没有封印对象时不做 UUID 查询
+        }
         if (Projection.tickFrozen((LivingEntity) (Object) this)) {
             ci.cancel();
         }

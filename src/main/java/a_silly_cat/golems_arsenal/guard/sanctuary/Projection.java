@@ -232,6 +232,11 @@ public final class Projection {
     }
 
     /** tick 冻结：SEALED 下受保护傀儡不再走 {@code LivingEntity#tick}。 */
+    /** 2026-12-09：给"每个 LivingEntity 每 tick"的 mixin 一个便宜早退。 */
+    public static boolean noFrozen() {
+        return FROZEN.isEmpty();
+    }
+
     public static boolean tickFrozen(LivingEntity entity) {
         return sealedActive
                 && entity instanceof AbstractGolemEntity<?, ?>

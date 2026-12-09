@@ -74,10 +74,17 @@ public final class AgentBridge {
     }
 
     /** 2026-12-01：卡死取证心跳（每个 server tick 一次）。 */
+    /** 2026-12-09：缓存 Method —— 之前每 tick 都 Class.forName + getMethod + invoke。 */
+    private static volatile java.lang.reflect.Method HEARTBEAT;
+
     public static void heartbeat() {
         try {
-            Class<?> runtime = Class.forName("sanctuary.agent.GuardRuntime");
-            runtime.getMethod("noteServerTick").invoke(null);
+            java.lang.reflect.Method m = HEARTBEAT;
+            if (m == null) {
+                m = Class.forName("sanctuary.agent.GuardRuntime").getMethod("noteServerTick");
+                HEARTBEAT = m;
+            }
+            m.invoke(null);
         } catch (Throwable ignored) {
         }
     }

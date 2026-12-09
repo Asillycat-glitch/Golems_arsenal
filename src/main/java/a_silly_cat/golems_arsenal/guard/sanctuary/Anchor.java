@@ -66,6 +66,11 @@ public final class Anchor extends SavedData {
      * <p>给 {@link Projection} 每 tick 遍历用：只走"入世界时登记过"的这一小撮，
      * 不去每 tick 扫全世界实体。</p>
      */
+    /** 2026-12-09：便宜的存在性检查，避免每 tick 复制快照。 */
+    public static boolean hasLive() {
+        return !LIVE.isEmpty();
+    }
+
     public static java.util.List<AbstractGolemEntity<?, ?>> liveSnapshot() {
         return new ArrayList<>(LIVE.values());
     }

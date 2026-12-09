@@ -43,6 +43,9 @@ public final class MotionGuard {
         if (!ENABLED || event.phase != TickEvent.Phase.END) {
             return;
         }
+        if (!Anchor.hasLive()) {
+            return;
+        }
         for (AbstractGolemEntity<?, ?> golem : Anchor.liveSnapshot()) {
             try {
                 tick(golem);
