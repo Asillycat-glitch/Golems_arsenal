@@ -223,10 +223,25 @@ public final class ModItems {
             () -> new GolemWeaponUpgradeItem(new Item.Properties().stacksTo(64), 1,
                     GolemUpgrades::attritionModifier));
 
+    /** 无尽贪婪（Re-Avaritia）联动：单件无尽装甲升级，装 4 件到 4 级 → 无尽套装的无敌。 */
+    public static final RegistryObject<GolemWeaponUpgradeItem> INFINITY_ARMOR_UPGRADE = ITEMS.register(
+            "infinity_armor_upgrade",
+            () -> new GolemWeaponUpgradeItem(new Item.Properties().stacksTo(64), 1,
+                    GolemUpgrades::infinityArmorModifier));
+
     /** Tech expansion template: forge it onto a golem holder repeatedly in a smithing table. */
     public static final RegistryObject<RepeatableExpansionItem> TECH_EXPANSION_TEMPLATE = ITEMS.register(
             "tech_expansion_template",
             () -> new RepeatableExpansionItem(new Item.Properties().stacksTo(64), GolemUpgrades::techExpansionModifier));
+
+    /**
+     * 激光发射台的方块物品。方块本身无条件注册（它不引用任何 MEK 类），
+     * 但创造栏里只在 MEK 在场时显示——没有 MEK 就没有火箭平台，它只是一台不能开火的终端。
+     */
+    public static final RegistryObject<Item> LASER_CONSOLE = ITEMS.register(
+            "laser_console",
+            () -> new a_silly_cat.golems_arsenal.tech.orbit.LaserConsoleItem(
+                    ModBlocks.LASER_CONSOLE.get(), new Item.Properties()));
 
     public static final RegistryObject<CreativeModeTab> TAB = CREATIVE_TABS.register(
             "golems_arsenal",
@@ -269,11 +284,15 @@ public final class ModItems {
                         output.accept(FLAME_FIST_UPGRADE.get());
                         output.accept(MEROR_AFTERGLOW_UPGRADE.get());
                         output.accept(ATTRITION_UPGRADE.get());
+                        if (ModList.get().isLoaded("avaritia")) {
+                            output.accept(INFINITY_ARMOR_UPGRADE.get());
+                        }
                         output.accept(TECH_EXPANSION_TEMPLATE.get());
                         if (ModList.get().isLoaded("golemmagicka")) {
                             output.accept(GolemMagickaCompat.SCROLL_UPGRADE.get());
                         }
                         if (ModList.get().isLoaded("mekanism")) {
+                            output.accept(LASER_CONSOLE.get());
                             acceptMekanismEntries(output);
                         }
                     })
@@ -298,13 +317,18 @@ public final class ModItems {
                     "ELITE_ALLOY_ENERGY_UPGRADE",
                     "ULTIMATE_ALLOY_ENERGY_UPGRADE",
                     "INFUSED_ALLOY_GUIDANCE_UPGRADE",
-                    "ELITE_ALLOY_GUIDANCE_UPGRADE",
-                    "ULTIMATE_ALLOY_GUIDANCE_UPGRADE",
                     "RADIATION_GENERATOR_UPGRADE_1",
                     "RADIATION_GENERATOR_UPGRADE_2",
                     "RADIATION_GENERATOR_UPGRADE_3",
                     "ROCKET"}) {
-                Object entry = compat.getField(field).get(null);
+                Object entry;
+                try {
+                    entry = compat.getField(field).get(null);
+                } catch (NoSuchFieldException missing) {
+                    // 某个条目被移除时不要静默拖垮整批（之前没有 ELITE/ULTIMATE 引导物品时，
+                    // 这里直接抛异常导致辐射三档和火箭全都没进创造栏）。
+                    continue;
+                }
                 if (entry instanceof RegistryObject<?> reg && reg.get() instanceof Item item) {
                     output.accept(item);
                 }

@@ -128,6 +128,9 @@ public final class Config {
     public static final ForgeConfigSpec.IntValue ORBITAL_BEAM_SCAN_INTERVAL;
     public static final ForgeConfigSpec.IntValue ORBITAL_BEAM_COOLDOWN;
     public static final ForgeConfigSpec.DoubleValue ORBITAL_BEAM_DAMAGE_PER_LEVEL;
+    public static final ForgeConfigSpec.DoubleValue ORBITAL_GUIDANCE_IMPACT_DAMAGE;
+    public static final ForgeConfigSpec.DoubleValue ORBITAL_GUIDANCE_IMPACT_DAMAGE_PER_LEVEL;
+    public static final ForgeConfigSpec.DoubleValue ORBITAL_GUIDANCE_STRIKE_RADIUS;
     public static final ForgeConfigSpec.IntValue ORBITAL_BEAM_COST_BASE;
     public static final ForgeConfigSpec.IntValue ORBITAL_BEAM_COST_PER_LEVEL;
     public static final ForgeConfigSpec.DoubleValue GRAZE_MOVE_SPEED;
@@ -192,6 +195,9 @@ public final class Config {
     public static final ForgeConfigSpec.IntValue DAMAGE_PROBE_SUMMARY_EVERY;
     public static final ForgeConfigSpec.IntValue DAMAGE_PROBE_INTERVAL;
     public static final ForgeConfigSpec.IntValue DAMAGE_PROBE_MAX_HEARTBEATS;
+    // ===== Spore（真菌感染：孢子）联动 =====
+    public static final ForgeConfigSpec.BooleanValue SPORE_MUTATIONS;
+    public static final ForgeConfigSpec.BooleanValue SPORE_FROZEN_TO_FROSTBITE;
     public static final ForgeConfigSpec SPEC;
 
     static {
@@ -650,6 +656,12 @@ public final class Config {
                 .defineInRange("cooldown", 120, 1, 7200);
         ORBITAL_BEAM_DAMAGE_PER_LEVEL = BUILDER.comment("Extra damage per guidance level, added to orbital_beam.damage. At max level (15) this is multiplied by 15, so keep it small: 1.0 already means +15 damage per strike")
                 .defineInRange("damage_per_level", 1.0, 0.0, 100.0);
+        ORBITAL_GUIDANCE_IMPACT_DAMAGE = BUILDER.comment("Impact damage of ONE cannon shot, before the target's max-health bonus. This is the main hit; residual heat is extra. The laser console's energy tier multiplies it")
+                .defineInRange("impact_damage", 40.0, 0.0, 10000.0);
+        ORBITAL_GUIDANCE_IMPACT_DAMAGE_PER_LEVEL = BUILDER.comment("Extra impact damage per guidance level. The single alloy guidance item grants level 14, so the default adds +21 damage")
+                .defineInRange("impact_damage_per_level", 1.5, 0.0, 1000.0);
+        ORBITAL_GUIDANCE_STRIKE_RADIUS = BUILDER.comment("Visual radius of the aim circle / landing shockwave (blocks). Damage radius is this x 1.15. 6 is a focused single-target strike; raise it for a more spectacular but less precise shot")
+                .defineInRange("strike_radius", 6.0, 1.0, 32.0);
         ORBITAL_BEAM_COST_BASE = BUILDER.comment("Base FE cost of ONE strike (one volley against one target), charged to the golem's own FE pool. The whole point is that the alloy energy chain decides how many rounds you can afford - if this is 0 the two upgrade lines stop being connected")
                 .defineInRange("cost_base", 20000, 0, Integer.MAX_VALUE);
         ORBITAL_BEAM_COST_PER_LEVEL = BUILDER.comment("Extra FE per strike per guidance level. At max level (14) this is multiplied by 14. Note a round costs this PER TARGET, so wide designation drains proportionally faster")
@@ -694,6 +706,16 @@ public final class Config {
                 .define("explosion_fire", true);
         // 火箭模型的垂直落位校准值（实测 +5 格）写在了 RocketRenderer.MODEL_ANCHOR_CALIBRATION，
         // 不作为配置项暴露——配置项之后会做一次统合简化。
+        BUILDER.pop();
+
+        // ============================================================================
+        // Spore（真菌感染：孢子）联动
+        // ============================================================================
+        BUILDER.push("spore");
+        SPORE_MUTATIONS = BUILDER.comment("Allow Spore mutation syringes to mutate the golem's held weapon or its armor. Spore gear receives Spore's own agent.mutation NBT; Modular Golems gear receives our own tag and is resolved by SporeMutations.")
+                .define("mutations_enabled", true);
+        SPORE_FROZEN_TO_FROSTBITE = BUILDER.comment("When l2complements:frozen (Cold Wave) is applied to a Spore creature, also apply Spore's Frostbite with the same duration and amplifier. This forms the bridge into Spore's own cold weakness (Frostbite damage is freeze damage; Frostbite pauses evolution). Spore's own cold rules stay in charge, and Spore's 'Should the infected be weak to cold?' config is respected.")
+                .define("frozen_to_frostbite", true);
         BUILDER.pop();
 
         SPEC = BUILDER.build();

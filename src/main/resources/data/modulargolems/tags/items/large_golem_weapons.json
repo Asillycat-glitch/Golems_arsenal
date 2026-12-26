@@ -114,6 +114,78 @@
     },
     "golems_arsenal:shen_tong_staff",
     "golems_arsenal:key_sword",
-    "golems_arsenal:example_weapon"
+    "golems_arsenal:example_weapon",
+    {
+      "id": "spore:greatsword",
+      "required": false
+    },
+    {
+      "id": "spore:scythe",
+      "required": false
+    },
+    {
+      "id": "spore:cleaver",
+      "required": false
+    },
+    {
+      "id": "spore:armads",
+      "required": false
+    },
+    {
+      "id": "spore:boomerang",
+      "required": false
+    },
+    {
+      "id": "spore:knife",
+      "required": false
+    },
+    {
+      "id": "spore:maul",
+      "required": false
+    },
+    {
+      "id": "spore:mace",
+      "required": false
+    },
+    {
+      "id": "spore:combat_pickaxe",
+      "required": false
+    },
+    {
+      "id": "spore:combat_shovel",
+      "required": false
+    },
+    {
+      "id": "spore:rapier",
+      "required": false
+    },
+    {
+      "id": "spore:reaver",
+      "required": false
+    },
+    {
+      "id": "spore:saber",
+      "required": false
+    },
+    {
+      "id": "spore:sickle",
+      "required": false
+    },
+    {
+      "id": "spore:halberd",
+      "required": false
+    },
+    {
+      "id": "spore:infected_spear",
+      "required": false
+    },
+    {
+      "id": "spore:infected_bow",
+      "required": false
+    },
+    {
+      "id": "spore:infected_crossbow",
+      "required": false
+    }
   ]
 }

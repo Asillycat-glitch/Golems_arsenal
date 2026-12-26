@@ -17,5 +17,8 @@ public final class CompatDispatch {
         if (ModList.get().isLoaded("golemmagicka")) {
             GolemMagickaCompat.register(modEventBus);
         }
+        if (ModList.get().isLoaded("spore")) {
+            a_silly_cat.golems_arsenal.compat.spore.SporeCompat.register();
+        }
     }
 }

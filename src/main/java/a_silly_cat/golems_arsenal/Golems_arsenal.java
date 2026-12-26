@@ -1,6 +1,8 @@
 package a_silly_cat.golems_arsenal;
 
 import a_silly_cat.golems_arsenal.init.ModItems;
+import a_silly_cat.golems_arsenal.init.ModBlocks;
+import a_silly_cat.golems_arsenal.init.ModBlockEntities;
 import a_silly_cat.golems_arsenal.init.ModEntities;
 import a_silly_cat.golems_arsenal.init.GolemEffects;
 import a_silly_cat.golems_arsenal.init.ModAttributes;
@@ -30,6 +32,8 @@ public class Golems_arsenal {
     public Golems_arsenal() {
         IEventBus modEventBus = FMLJavaModLoadingContext.get().getModEventBus();
         GolemUpgrades.register();
+        ModBlocks.register(modEventBus);
+        ModBlockEntities.register(modEventBus);
         ModItems.register(modEventBus);
         ModEntities.register(modEventBus);
         // 火箭界面。注册本身不引用 MEK 的类，所以无条件注册是安全的；

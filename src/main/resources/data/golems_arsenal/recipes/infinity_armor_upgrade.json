@@ -1,0 +1,21 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "misc",
+  "conditions": [
+    {
+      "type": "forge:mod_loaded",
+      "modid": "avaritia"
+    }
+  ],
+  "ingredients": [
+    {
+      "item": "avaritia:infinity_ingot"
+    },
+    {
+      "item": "modulargolems:empty_upgrade"
+    }
+  ],
+  "result": {
+    "item": "golems_arsenal:infinity_armor_upgrade"
+  }
+}

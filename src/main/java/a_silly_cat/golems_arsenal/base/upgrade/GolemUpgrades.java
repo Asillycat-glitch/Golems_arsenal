@@ -159,6 +159,15 @@ public final class GolemUpgrades {
                     "upgrade.golems_arsenal.tech_expansion",
                     new AttributeGolemModifier.AttrEntry(GolemTypes.STAT_HEALTH_P, () -> -0.1)));
 
+    /**
+     * 无尽贪婪（Re-Avaritia）联动：无尽装甲升级（单件，最高 4 级）。
+     * 每级 5 护甲 / 1 韧性 / 1 击退抗性；升到 4 级（装 4 件）后复刻无尽套装的无敌：
+     * 除 {@code avaritia:infinity} 外一切伤害无效。
+     */
+    public static final RegistryEntry<GolemInfinityArmorModifier> INFINITY_ARMOR =
+            reg("infinity_armor", () -> new GolemInfinityArmorModifier(
+                    "upgrade.golems_arsenal.infinity_armor"));
+
     private static <T extends GolemModifier> RegistryEntry<T> reg(String id, NonNullSupplier<T> sup) {
         return REGISTRATE.generic(GolemTypes.MODIFIERS, id, sup).defaultLang().register();
     }
@@ -284,6 +293,10 @@ public final class GolemUpgrades {
 
     public static GolemTrainModifier trainModifier() {
         return TRAIN.get();
+    }
+
+    public static GolemInfinityArmorModifier infinityArmorModifier() {
+        return INFINITY_ARMOR.get();
     }
 
     public static boolean hasWeaponMain(AbstractGolemEntity<?, ?> entity) {
